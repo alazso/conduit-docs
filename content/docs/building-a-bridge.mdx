@@ -14,7 +14,7 @@ If the plugin's author is willing to implement Conduit directly, that is always 
 
 ## Start from the template
 
-Copy `bridges/bridge-template`. It is a minimal, compiling provider skeleton wired to register with Conduit. The official `bridges/bridge-essentialsx` is a real, working reference you can read alongside it.
+Copy `bridges/bridge-template`. It is a minimal, compiling provider skeleton wired to register with Conduit. The official `bridges/bridge-essentialsx` and `bridges/bridge-playerpoints` are real, working references you can read alongside it.
 
 ## The shape of a bridge
 
@@ -82,6 +82,16 @@ A bridge that lies about capabilities turns "graceful degradation" into runtime 
 
 If the backend lacks an atomic transfer, you must either implement one safely (for example, withdraw and, on failure to credit, refund), or accept that you are emulating it. Prefer the backend's native transfer if it has one. Document the guarantee you actually provide.
 
+The EssentialsX bridge is an example of the emulated kind: its transfer is a debit followed by a credit, and if the credit fails it writes the old balance back.
+
+### Self-transfer
+
+A transfer from an account to itself must never change a balance. The dispatch layer throws `IllegalArgumentException` before your `transfer` is called when `from` equals `to`, but the conformance suite calls your provider directly, so your own `transfer` overloads must refuse it too: throw `IllegalArgumentException` or resolve to a non-success result. The first-party bridges and `bridge-template` throw.
+
+### Pre-flight you cannot answer
+
+The PlayerPoints bridge does not advertise `ECONOMY_PREFLIGHT`, because any plugin can cancel a PlayerPoints change and a veto cannot be known ahead of time. Leave the flag out when the backend cannot give a reliable answer.
+
 ## Registering and lifecycle
 
 Register when both Conduit and the wrapped plugin are ready. Because Conduit registration is order-insensitive, the simplest robust pattern is to register in your bridge plugin's enable once the wrapped plugin's API is available:
@@ -104,8 +114,8 @@ Use `paper-plugin.yml` load-ordering so the wrapped plugin and Conduit load befo
 
 ## Prove it with conformance tests
 
-Run your bridge (or a faithful in-memory stand-in for the backend) against the conformance suite. A bridge that passes `AbstractEconomyConformanceTest` behaves like every other Conduit economy from a consumer's perspective, which is the whole point. See [Testing & Conformance](/docs/testing-and-conformance).
+Run your bridge (or a faithful in-memory stand-in for the backend) against the conformance suite. A bridge that passes `AbstractEconomyConformanceTest` behaves like every other Conduit economy from a consumer's perspective, which is the whole point. The suite calls the provider from several threads at once and includes a self-transfer case, so the bridge must be safe for concurrent callers. The suite is in the `so.alaz.conduit:conduit-test-fixtures` Maven artifact: see [Testing & Conformance](/docs/testing-and-conformance#adding-the-dependency).
 
 ## Publishing your bridge
 
-Bridges are independent JARs. Ship yours separately; it depends on `conduit-api` (`compileOnly`) and the wrapped plugin's API (`compileOnly`), and declares both as `paper-plugin.yml` dependencies. Submit it to the community list so operators can find it. The Conduit team ships a small number of first-party reference bridges (EssentialsX); the long tail is community-owned by design.
+Bridges are independent JARs. Ship yours separately; it depends on `conduit-api` (`compileOnly`) and the wrapped plugin's API (`compileOnly`), and declares both as `paper-plugin.yml` dependencies. Submit it to the community list so operators can find it. The Conduit team ships a small number of first-party reference bridges (EssentialsX and PlayerPoints); the long tail is community-owned by design.

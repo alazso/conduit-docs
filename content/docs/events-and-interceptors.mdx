@@ -31,9 +31,15 @@ public void onTransaction(EconomyTransactionEvent event) {
 @EventHandler
 public void onAccount(EconomyAccountEvent event) {
     UUID uuid = event.uuid();
-    AccountEventType type = event.type();   // CREATED or DELETED
+    AccountEventType type = event.type();   // CREATED, DELETED or RENAMED
 }
 ```
+
+- `CREATED` fires when `createAccount` resolves to a success result for an account that did not exist before the call. A `createAccount` on an existing account fires nothing.
+- `DELETED` fires when `deleteAccount` resolves to a success result.
+- `RENAMED` fires when `renameAccount` resolves to a success result.
+
+The EssentialsX and PlayerPoints bridges answer `ProviderError` to `deleteAccount` and `renameAccount` for an existing account, so `DELETED` and `RENAMED` do not fire with them. Their `createAccount` succeeds only for an account that already exists (EssentialsX creates accounts on first join, PlayerPoints has one for every UUID), so `CREATED` does not fire either.
 
 ### Provider lifecycle events
 
@@ -46,7 +52,7 @@ Firing a cancellable Bukkit event from an async `CompletableFuture` chain is not
 
 ## Interceptors (pre-authorization, synchronous, vetoing)
 
-`EconomyTransactionInterceptor` is a synchronous hook that runs **before** the async operation starts. Return `false` to abort: no money moves and no `EconomyTransactionEvent` fires (the dispatch layer produces an `EconomyResult.Rejected` instead).
+`EconomyTransactionInterceptor` is a synchronous hook that runs **before** the async operation starts. Amount validation and the self-transfer check run before it, so an interceptor never sees an invalid amount or a transfer from an account to itself. Return `false` to abort: no money moves and no `EconomyTransactionEvent` fires (the dispatch layer produces an `EconomyResult.Rejected` instead).
 
 ```java
 @FunctionalInterface

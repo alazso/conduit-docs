@@ -41,6 +41,7 @@ No `double` appears anywhere in the public API: not in interfaces, records, resu
 - Amounts to `deposit`, `withdraw`, and `transfer` are **magnitudes**: always positive. The sign is implied by the method name.
 - A null, negative, or zero amount throws `IllegalArgumentException` **synchronously** at the call boundary. This is a programming error, not a money outcome, so it is not delivered through the future.
 - `set(uuid, amount)` accepts `amount >= 0` (zero is a legitimate balance).
+- `transfer` needs two different accounts. A transfer from an account to itself throws `IllegalArgumentException` synchronously and never changes a balance.
 - An amount whose scale exceeds the currency's `decimalPlaces()` throws `IllegalArgumentException`. The currency, not the provider, defines allowed precision.
 
 ## UUID-first
@@ -72,7 +73,7 @@ The `ProviderRegistry` is the heart of `conduit-core`. It wraps Bukkit's `Servic
 
 ## Dispatch decoration
 
-Every `Economy` the registry hands out is already **wrapped** with a dispatch layer that performs synchronous amount validation, runs pre-auth [interceptors](/docs/events-and-interceptors), and fires post-commit events. Providers do not implement any of that; they just implement the economy behavior. Consumers get validation, events, and interceptors for free.
+Every `Economy` the registry hands out is already **wrapped** with a dispatch layer that performs synchronous amount validation, refuses a transfer from an account to itself, runs pre-auth [interceptors](/docs/events-and-interceptors), and fires post-commit events. Providers do not implement any of that; they just implement the economy behavior. Consumers get validation, events, and interceptors for free.
 
 ## Caller identity
 

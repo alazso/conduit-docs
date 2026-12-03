@@ -16,7 +16,7 @@ export default function Layout({ children }: LayoutProps<'/docs'>) {
           >
             <span className="block font-semibold text-fd-foreground">Conduit</span>
             <span className="mt-1 block text-xs text-fd-muted-foreground">
-              Async, BigDecimal, UUID-first economy for Paper/Folia.
+              Async, BigDecimal, UUID-first economy for Paper.
             </span>
           </Link>
         ),

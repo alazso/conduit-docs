@@ -3,7 +3,7 @@ title: "Conduit"
 description: "A modern, async-first Economy abstraction for Minecraft."
 ---
 
-Conduit is a modern, single-domain **Economy** abstraction for Minecraft. It targets Paper/Folia on Java 25 and is async-first, `BigDecimal`-everywhere, and UUID-native. It is **not** a Vault fork or shim. It is its own API under `so.alaz.conduit`.
+Conduit is a modern, single-domain **Economy** abstraction for Minecraft. It targets Paper on Java 25 (Folia is [declared but not tested](/docs/installation#folia)) and is async-first, `BigDecimal`-everywhere, and UUID-native. It is **not** a Vault fork or shim. It is its own API under `so.alaz.conduit`.
 
 <LatestVersion />
 
@@ -52,6 +52,7 @@ If you have ever fought Vault's synchronous calls, `double` money, missing event
 conduit-api              Public API: interfaces, records, results. Zero implementation.
 conduit-core             The runtime plugin: registry, dispatch, events, commands, metrics.
 bridges/bridge-essentialsx   Native EssentialsX Economy bridge.
+bridges/bridge-playerpoints  Native PlayerPoints bridge.
 bridges/bridge-template      Starter template for community bridges.
 conduit-test-fixtures        Conformance tests + MockEconomy.
 examples/                Reference plugins: shop, points, per-action fees, multi-economy.

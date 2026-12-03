@@ -7,7 +7,7 @@ description: "Common problems and their fixes."
 
 **Cause:** Conduit is installed but no provider or bridge registered. Conduit itself stores no money.
 
-**Fix:** install an economy plugin that implements Conduit, or a bridge for the economy plugin you run (for example EssentialsX plus the EssentialsX bridge). Confirm with the `/conduit` overview command that an active provider is listed.
+**Fix:** install an economy plugin that implements Conduit, or a bridge for the economy plugin you run (for example EssentialsX plus the EssentialsX bridge, or PlayerPoints plus the PlayerPoints bridge). Confirm with `/conduit info` that an active provider is listed.
 
 ## Conduit will not load
 
@@ -15,7 +15,7 @@ description: "Common problems and their fixes."
 
 **Checks:**
 - Java 25? Conduit requires it. Older Java will not load it.
-- Paper/Folia on Minecraft 26.1+? Older server software or game versions are unsupported.
+- Paper on Minecraft 26.1+? Older server software or game versions are unsupported. Folia is not tested, and the EssentialsX bridge declares `folia-supported: false`. See [Installation](/docs/installation#folia).
 - Look for the actual stack trace in the server log; an `UnsupportedClassVersionError` means wrong Java.
 
 ## `IllegalStateException: Conduit runtime is not initialised`
@@ -32,16 +32,17 @@ description: "Common problems and their fixes."
 
 ## `IllegalArgumentException` on deposit/withdraw/transfer
 
-**Cause:** you passed an invalid amount. Amounts must be positive magnitudes; scale must not exceed the currency's decimal places.
+**Cause:** you passed an invalid amount, or the same account as both `from` and `to` of a transfer. Amounts must be positive magnitudes; scale must not exceed the currency's decimal places.
 
 **Fix:**
 - Do not pass negative or zero to `deposit`/`withdraw`/`transfer` (use the method name for direction).
 - Round to the currency's `decimalPlaces()` before calling. A 2-decimal currency rejects `1.234`.
+- Do not call `transfer` or `transferIdempotent` with `from` equal to `to`. The message is `Cannot transfer from an account to itself: <uuid>`, and no balance changes.
 - Note this throws **synchronously**, not via the future, because it is a programming error. A `.exceptionally(...)` on the future will not catch it; fix the call site.
 
 ## `CapabilityNotSupportedException`
 
-**Cause:** you called a capability-gated method (for example `canWithdraw`) on a provider that does not advertise that capability.
+**Cause:** you called a capability-gated method (for example `canWithdraw`) on a provider that does not advertise that capability. The PlayerPoints bridge is one: it does not advertise `ECONOMY_PREFLIGHT`.
 
 **Fix:** check `economy.supports(Capability.ECONOMY_PREFLIGHT)` first, or branch on `InsufficientFunds` instead of preflighting. See [Capabilities](/docs/capabilities).
 
@@ -63,12 +64,6 @@ description: "Common problems and their fixes."
 
 **Fix:** only use `.currency(...)` when the active provider implements `MultiCurrencyEconomy`. Check with `getProvider(MultiCurrencyEconomy.class)` first.
 
-## `/conduit economy top` or `history` says "not supported"
-
-**Cause:** the active provider does not implement `LeaderboardEconomy` (for `top`) or `TransactionalEconomy` (for `history`).
-
-**Fix:** this is expected behavior, not a bug. Those features depend on the provider. Use the `/conduit` overview to see which extension interfaces the active provider implements.
-
 ## Bukkit calls from a future callback throw "not on main thread"
 
 **Cause:** future callbacks run off the main thread. Touching the world or sending messages there is illegal.
@@ -79,7 +74,7 @@ description: "Common problems and their fixes."
 
 **Cause:** priority resolution picked the other one.
 
-**Fix:** set `economy.provider-override` to the provider's `getName()` in `config.yml`, then reload/restart. Confirm with `/conduit`. See [Configuration](/docs/configuration).
+**Fix:** set `economy.provider-override` to the provider's `getName()` in `config.yml`, then restart the server. Confirm with `/conduit info`. See [Configuration](/docs/configuration).
 
 ## Still stuck?
 

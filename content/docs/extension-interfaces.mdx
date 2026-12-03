@@ -72,6 +72,8 @@ CompletableFuture<EconomyResult> transfer(UUID from, UUID to, BigDecimal amount,
 
 **Unsupported currency (normative):** if an account does not support the requested currency, the operation resolves to `EconomyResult.CurrencyNotSupported`. For `transfer`, this applies symmetrically: if either side lacks the currency, the future resolves to `CurrencyNotSupported` and the source is not debited (transfers are atomic).
 
+**Self-transfer:** `from` and `to` must be different accounts. Through Conduit, `transfer(from, to, amount, currency)` with `from` equal to `to` throws `IllegalArgumentException` synchronously and no balance changes.
+
 ---
 
 ## `TransactionalEconomy`
@@ -96,6 +98,8 @@ CompletableFuture<EconomyResult> transferIdempotent(UUID from, UUID to, BigDecim
 3. **Same id + different parameters throws.** The returned future fails with `IdempotencyMismatchException`. This is a corruption-detection path, not undefined behavior.
 
 Parameter equality is computed over intrinsic arguments: `amount` (compared with `compareTo`, not `equals`), `uuid`/`from`/`to`, and `currency` where applicable. `reason` and metadata are descriptive, not part of the key. The `so.alaz.conduit.api.economy.support.IdempotencyStore` helper implements this for you.
+
+`transferIdempotent` with `from` equal to `to` is refused on the first call and on every replay of the same `operationId`: through Conduit it throws `IllegalArgumentException` synchronously, and no balance changes.
 
 Idempotency makes safe retries possible across network failures and crashes: the foundation for reliable cross-server transfers and crash-safe payouts.
 

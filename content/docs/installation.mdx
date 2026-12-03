@@ -1,6 +1,6 @@
 ---
 title: "Installation"
-description: "Install Conduit and an economy provider on Paper or Folia."
+description: "Install Conduit and an economy provider on a Paper server."
 ---
 
 This page is for server owners installing Conduit. If you are a developer, see the [Consumer Guide](/docs/consumer-guide) or [Provider Guide](/docs/provider-guide).
@@ -9,7 +9,8 @@ This page is for server owners installing Conduit. If you are a developer, see t
 
 | Requirement | Detail |
 |---|---|
-| Server software | Paper or Folia. Paper is first-class; Bukkit/Spigot are best-effort. |
+| Server software | Paper. Conduit and the bridges ship a `paper-plugin.yml` and no `plugin.yml`. |
+| Folia | Not tested. See [Folia](#folia). |
 | Minecraft version | 26.1 or newer (the "year.drop.hotfix" versioning era). |
 | Java | Java 25 (required by Paper 26.1+). |
 
@@ -20,26 +21,73 @@ Conduit will not load on older Java or older server software, because it uses Ja
 Conduit is an **abstraction layer**. By itself it stores no balances. It needs an **economy provider**: either
 
 - an economy plugin that implements Conduit natively, or
-- a **bridge** that adapts an existing economy plugin (for example EssentialsX) to Conduit.
+- a **bridge** that adapts an existing economy plugin (EssentialsX or PlayerPoints) to Conduit.
 
-Installing Conduit with no provider is valid but inert: consumer plugins will simply find no economy. See [Troubleshooting](/docs/troubleshooting) if `/conduit` reports no active provider.
+Installing Conduit with no provider is valid but inert: consumer plugins will simply find no economy. See [Troubleshooting](/docs/troubleshooting) if `/conduit info` reports `Active economy: none`.
+
+## Downloads
+
+Each [GitHub release](https://github.com/alazso/conduit/releases) from 0.3.5 on carries these plugin jars. The file names below use version CONDUIT_VERSION.
+
+| File | What it is | Needs on the server |
+|---|---|---|
+| `conduit-CONDUIT_VERSION.jar` | The Conduit plugin. The API is bundled inside it. | Paper 26.1 or newer |
+| `conduit-bridge-essentialsx-CONDUIT_VERSION.jar` | Registers EssentialsX as a Conduit economy provider. | Conduit and EssentialsX |
+| `conduit-bridge-playerpoints-CONDUIT_VERSION.jar` | Registers PlayerPoints as a Conduit economy provider. | Conduit and PlayerPoints |
+
+A bridge is its own plugin jar. It declares Conduit and the plugin it bridges as required dependencies in its `paper-plugin.yml`. Install a bridge only for an economy plugin you already run. A release also carries `conduit-api-CONDUIT_VERSION.jar`, two javadoc jars and two javadoc zips, which are for developers and do not go in `plugins/`.
 
 ## Steps
 
-1. Download the Conduit plugin JAR (single file, the API is bundled inside it).
-2. Drop it into your server's `plugins/` folder.
-3. Install at least one economy provider or bridge. For example, install EssentialsX plus the Conduit EssentialsX bridge.
+1. Download `conduit-CONDUIT_VERSION.jar` from the release page.
+2. Put it in your server's `plugins/` folder.
+3. Install at least one economy provider. If you run EssentialsX, add `conduit-bridge-essentialsx-CONDUIT_VERSION.jar`. If you run PlayerPoints, add `conduit-bridge-playerpoints-CONDUIT_VERSION.jar`. The bridged plugin itself must be in `plugins/` too.
 4. Start the server once to generate `plugins/Conduit/config.yml`.
-5. (Optional) Edit the config, then run `/conduit reload` or restart. See [Configuration](/docs/configuration).
-6. Verify with `/conduit info` (or the equivalent status command) that an active economy provider is shown.
+5. (Optional) Edit the config, then restart the server. See [Configuration](/docs/configuration).
+6. Run `/conduit info` (permission `conduit.admin`). It prints `Active economy: EssentialsX` or `Active economy: PlayerPoints` when the bridge registered, and `Active economy: none` when no provider is present.
+
+## Bridges
+
+### EssentialsX bridge
+
+`conduit-bridge-essentialsx-CONDUIT_VERSION.jar` is built against EssentialsX 2.21.2 and registers a provider named `EssentialsX`.
+
+- **Currency.** One currency. It always reports two fractional digits, whatever the EssentialsX currency format is set to.
+- **`max-money`.** A deposit, a `set` or a transfer credit that would take a balance above the EssentialsX `max-money` setting is refused, and the balance stays as it was.
+- **No negative balances.** A withdrawal or transfer larger than the balance is refused with insufficient funds, whatever `min-money` is set to.
+- **Transfers.** A transfer is a debit followed by a credit. If the credit fails the bridge writes the old balance back, so a transfer is compensated, not atomic.
+- **Accounts.** EssentialsX creates an account when a player first joins. The bridge cannot create, delete or rename an EssentialsX account. A balance read for an unknown account is zero.
+- **Pre-flight.** `canDeposit` answers `false` for an unknown account, for an amount that would take the balance above `max-money`, and when the balance would still be below zero after the deposit.
+- **`disable-eco`.** With `disable-eco: true` in the EssentialsX config the bridge logs an error and does not register. If the setting is turned on later by an EssentialsX reload, the bridge stays the active provider: a deposit or a `set` answers `ProviderError` and leaves the balance unchanged until the setting is turned off again.
+
+### PlayerPoints bridge
+
+`conduit-bridge-playerpoints-CONDUIT_VERSION.jar` is built against PlayerPoints 3.3.3 and registers a provider named `PlayerPoints`.
+
+- **Currency.** One whole-number currency. Amounts go up to 2147483647; a larger amount is refused.
+- **No pre-flight checks.** The bridge does not advertise `ECONOMY_PREFLIGHT`, because another plugin can cancel a PlayerPoints change and that cannot be known ahead of time. `canDeposit` and `canWithdraw` throw `CapabilityNotSupportedException` with this provider, so a consumer plugin has to attempt the withdrawal and read the result.
+- **Accounts.** Every UUID has an account with PlayerPoints. The bridge cannot delete or rename one.
+- **Failed reads.** PlayerPoints 3.3.3 logs a failed database read and answers 0 points. The bridge cannot tell that from a real zero, so it reports a zero balance.
+
+Both bridges refuse a transfer from an account to itself.
+
+## Folia
+
+No part of Conduit has been run on a Folia server. The `folia-supported` flag in each `paper-plugin.yml` states what the descriptor declares, not a tested result.
+
+| Jar | `folia-supported` |
+|---|---|
+| `conduit-CONDUIT_VERSION.jar` | `true` |
+| `conduit-bridge-essentialsx-CONDUIT_VERSION.jar` | `false`. EssentialsX 2.21.2 does not declare Folia support, and the bridge requires it. |
+| `conduit-bridge-playerpoints-CONDUIT_VERSION.jar` | `true`. PlayerPoints 3.3.3 declares Folia support. |
 
 ## Load order
 
-Conduit uses `paper-plugin.yml` and declares its soft dependencies (EssentialsX, PlaceholderAPI) with proper load-ordering. You do **not** need to manually tune load order for bridges. Provider registration in Conduit is order-insensitive: a bridge can register before or after consumer plugins enable, and consumers that use `whenProviderAvailable(...)` will still resolve it. This eliminates the classic Vault `onEnable` race.
+Conduit uses `paper-plugin.yml`. It declares PlaceholderAPI as an optional dependency, and each bridge declares Conduit and its bridged plugin as required dependencies that load before it. You do **not** need to manually tune load order for bridges. Provider registration in Conduit is order-insensitive: a bridge can register before or after consumer plugins enable, and consumers that use `whenProviderAvailable(...)` will still resolve it. This eliminates the classic Vault `onEnable` race.
 
 ## Multiple providers
 
-If more than one economy provider is installed, Conduit selects the **highest-priority** registration. You can force a specific one with the `economy.provider-override` config key (see [Configuration](/docs/configuration)) or inspect the active selection with the `/conduit` command (see [Commands](/docs/commands)).
+If more than one economy provider is installed, Conduit selects the **highest-priority** registration. Both bridges register at normal priority. You can force a specific one with the `economy.provider-override` config key (see [Configuration](/docs/configuration)) or list the registered providers with `/conduit economy providers`, which marks the active one with `*`.
 
 ## Updating
 

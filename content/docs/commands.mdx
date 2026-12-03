@@ -3,54 +3,53 @@ title: "Commands"
 description: "The /conduit admin command surface."
 ---
 
-Conduit ships an admin command surface under `/conduit`. These commands operate against the **active** economy provider, so what works depends on what that provider supports (see [Capabilities](/docs/capabilities) and [Extension Interfaces](/docs/extension-interfaces)).
+Conduit ships one admin command, `/conduit`. Its economy subcommands operate against the **active** economy provider and its default currency.
 
-> Command availability and exact flags can vary by Conduit build. Run `/conduit help` on your server for the authoritative list. The surface below reflects the documented design.
+## Status
+
+```
+/conduit
+/conduit info
+```
+
+Both forms print the Conduit version, the number of registered economy providers, and `Active economy: <name>` (or `Active economy: none` when no provider is registered).
+
+## Economy inspection
+
+```
+/conduit economy
+/conduit economy info
+/conduit economy providers
+/conduit economy balance <player|uuid>
+```
+
+- **info**: prints the active provider's name, its default currency symbol and decimal places, and the [capabilities](/docs/capabilities) it advertises. `/conduit economy` with no subcommand does the same.
+- **providers**: lists every registered economy provider and marks the active one with `*`.
+- **balance**: reads the balance in the default currency and prints it in that currency's format.
 
 ## Economy administration
 
 ```
-/conduit economy balance <player> [currency]
-/conduit economy give <player> <amount> [currency] [--reason "text"]
-/conduit economy take <player> <amount> [currency] [--reason "text"]
-/conduit economy set <player> <amount> [currency] [--reason "text"]
-/conduit economy reset <player>
-/conduit economy top [currency] [page]
-/conduit economy history <player> [limit]
+/conduit economy give <player|uuid> <amount>
+/conduit economy take <player|uuid> <amount>
+/conduit economy set <player|uuid> <amount>
+/conduit economy pay <from> <to> <amount>
 ```
 
-- **balance**: read a player's balance. With a `currency` argument, reads that currency (requires a multi-currency provider).
-- **give / take / set**: adjust a balance. `give` deposits, `take` withdraws, `set` overwrites. The optional `--reason` is recorded on the transaction and surfaces in events and history.
-- **reset**: set the player back to the provider's default starting balance (or zero).
-- **top**: leaderboard. Requires a provider implementing `LeaderboardEconomy`; otherwise the command reports that the active provider does not support leaderboards.
-- **history**: transaction history. Requires a provider implementing `TransactionalEconomy`.
+- **give / take / set**: adjust a balance. `give` deposits, `take` withdraws, `set` overwrites. `give` and `take` record the reason `Admin give by <sender>` or `Admin take by <sender>` on the transaction.
+- **pay**: transfer `<amount>` from one account to another with the provider's `transfer`, with the reason `Admin pay by <sender>`. `<from>` and `<to>` are player names or UUIDs. When both resolve to the same account the command replies `Cannot pay an account to itself.` and transfers nothing.
 
-All monetary arguments are parsed as `BigDecimal`. An amount whose scale exceeds the currency's decimal places, or a negative/zero magnitude where a positive one is required, is rejected with a clear message rather than silently truncated.
+A player argument is a UUID, the exact name of an online player, or the name of an offline player the server has cached. Anything else replies `Unknown player: <name>`.
 
-## Migration / conversion
+All amounts are parsed as `BigDecimal`. `give`, `take` and `pay` need an amount above zero, `set` accepts zero. An amount with more decimal places than the default currency allows is rejected with `Invalid amount: ...` and nothing changes.
 
-```
-/conduit economy convert <fromEconomy> <toEconomy> [--dry-run] [--world <world>] [--batch-size 500]
-```
-
-Converts balances from one registered economy to another. It runs **asynchronously in batches** with progress reporting. Always start with `--dry-run`, which previews the conversion (how many accounts, totals) without committing anything. See [Migrating from Vault](/docs/migration-from-vault) for the recommended workflow.
-
-## Status and diagnostics
-
-```
-/conduit            # overview: active provider, version, capabilities
-/conduit help       # list commands
-/conduit reload     # re-read config.yml (if supported by your build)
-```
-
-Use the overview command to confirm which provider is active, which extension interfaces it implements (banking, multi-currency, transactional, leaderboard), and which fine-grained capabilities it advertises. This is the fastest way to answer "why doesn't `/conduit economy top` work" (the provider likely is not a `LeaderboardEconomy`).
+The command replies `OK: <operation>` when the provider reports success, and `Failed (<result type>): <operation>` otherwise, for example `Failed (InsufficientFunds): take Steve`. With no provider registered, every economy subcommand except `providers` replies `No active economy provider.`
 
 ## Permissions
 
-Conduit's admin commands are intended for operators. Grant the `conduit.*` permission node family (or the specific subcommand nodes your build defines) only to staff. The exact node names are listed by `/conduit help` and in `paper-plugin.yml`.
+Every `/conduit` subcommand requires the single permission `conduit.admin`. Grant it only to staff.
 
 ## Safety notes
 
-- `set` and `reset` are destructive. Prefer `give`/`take` with a `--reason` when you want an auditable adjustment.
-- `convert` without `--dry-run` writes to the destination economy. Back up first and dry-run always.
-- Because operations are async, large bulk actions (convert, mass adjustments) do not freeze the server tick.
+- `set` overwrites the balance. Prefer `give` and `take`, which carry a reason on the transaction.
+- There is no reload subcommand. Restart the server after editing `plugins/Conduit/config.yml`.

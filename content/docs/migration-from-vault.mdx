@@ -135,12 +135,14 @@ If you genuinely need a preflight check, use `canWithdraw` (guarded by `Capabili
 
 **Before:** withdraw from one, deposit to the other, and hope nothing fails in between (the classic dupe/loss bug).
 
-**After:** one atomic call.
+**After:** one call. Atomicity is the provider's guarantee; see [Consumer Guide](/docs/consumer-guide#4-the-operations-you-have).
 
 ```java
 economy.transfer(fromUuid, toUuid, amount, "player payment")
     .thenAccept(result -> { /* Success / InsufficientFunds / ... */ });
 ```
+
+`fromUuid` and `toUuid` must be different accounts: a transfer from an account to itself throws `IllegalArgumentException` synchronously.
 
 ## Formatting and balance
 
@@ -168,7 +170,7 @@ Once migrated, you can do things Vault could not express at all:
 
 ## Migrating balances between economies (operators)
 
-If you are also moving the **data** from a Vault-era economy to a Conduit-native one, the `/conduit economy convert` command does async, batched migration with a `--dry-run` preview. See [Commands](/docs/commands).
+Conduit has no command that copies balances from one economy to another. If you keep your existing economy plugin and add a bridge for it (EssentialsX or PlayerPoints), the balances stay where they are and nothing needs to move.
 
 ## Porting checklist
 
