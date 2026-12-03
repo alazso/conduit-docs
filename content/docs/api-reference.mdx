@@ -51,6 +51,8 @@ default String format(BigDecimal);
 default TransactionBuilder transaction();
 ```
 
+`transfer` requires `from` and `to` to be different accounts. Through Conduit, a transfer from an account to itself throws `IllegalArgumentException` synchronously and never changes a balance. The same holds for `MultiCurrencyEconomy.transfer(from, to, amount, currency)` and `TransactionalEconomy.transferIdempotent`.
+
 ## Extension interfaces (`economy.*`, each `extends Economy`)
 
 - `BankingEconomy`: banks, members, granular `AccountPermission`.
@@ -115,7 +117,7 @@ record TransactionFilter(@Nullable TransactionType type, @Nullable Currency curr
 enum TransactionType { DEPOSIT, WITHDRAWAL, TRANSFER_IN, TRANSFER_OUT,
         BANK_DEPOSIT, BANK_WITHDRAWAL, ADMIN_SET, SYSTEM }
 enum AccountPermission { BALANCE, DEPOSIT, WITHDRAW, TRANSFER, OWNER, ALL; boolean includes(AccountPermission); }
-enum AccountEventType { CREATED, DELETED }
+enum AccountEventType { CREATED, DELETED, RENAMED }
 ```
 
 ## Capabilities (`capability.*`)

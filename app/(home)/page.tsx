@@ -40,7 +40,7 @@ export default function HomePage() {
       <section className="mx-auto flex max-w-4xl flex-col items-center px-4 py-20 text-center">
         <div className="mb-5 flex flex-wrap items-center justify-center gap-2 text-xs font-medium text-fd-muted-foreground">
           <LatestVersion />
-          <span className="rounded-full border border-fd-border px-3 py-1">Paper / Folia</span>
+          <span className="rounded-full border border-fd-border px-3 py-1">Paper</span>
           <span className="rounded-full border border-fd-border px-3 py-1">Java 25</span>
           <span className="rounded-full border border-fd-border px-3 py-1">Async-first</span>
           <span className="rounded-full border border-fd-border px-3 py-1">BigDecimal</span>

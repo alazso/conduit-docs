@@ -48,6 +48,16 @@ if (economy.supports(Capability.ECONOMY_PREFLIGHT)) {
 
 The preflight methods `canDeposit` / `canWithdraw` are annotated `@RequiresCapability(Capability.ECONOMY_PREFLIGHT)`. Calling a gated method without the capability is the case `CapabilityNotSupportedException` exists for. So check first.
 
+### What the first-party bridges advertise
+
+| Provider | `ECONOMY_OFFLINE_PLAYERS` | `ECONOMY_FRACTIONAL_BALANCES` | `ECONOMY_PREFLIGHT` |
+|---|---|---|---|
+| EssentialsX bridge | yes | yes | yes |
+| PlayerPoints bridge | yes | no | no |
+| `bridge-template` | yes | yes | no |
+
+The PlayerPoints bridge leaves out `ECONOMY_PREFLIGHT` because any plugin can cancel a PlayerPoints change, and a veto cannot be known ahead of time. With it active, `canDeposit` and `canWithdraw` throw `CapabilityNotSupportedException`. Neither bridge implements an extension interface.
+
 ## Deciding which kind a feature is
 
 | Question | Answer |

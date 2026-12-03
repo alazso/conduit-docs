@@ -25,7 +25,7 @@ Handle the returned `EconomyResult` if you care about success or failure.
 
 ## How do I safely pay one player from another?
 
-Use atomic `transfer`, never manual withdraw+deposit:
+Use a single `transfer` call, never manual withdraw+deposit. Atomicity is the provider's guarantee (the [EssentialsX bridge](/docs/installation#essentialsx-bridge) compensates instead), so handle a `ProviderError` result:
 
 ```java
 economy.transfer(fromUuid, toUuid, price, "trade")
@@ -35,6 +35,8 @@ economy.transfer(fromUuid, toUuid, price, "trade")
         }
     });
 ```
+
+`transfer` throws `IllegalArgumentException` synchronously when `fromUuid` equals `toUuid`, so refuse a player paying themselves before you call it.
 
 ## How do I check whether a player can afford something?
 

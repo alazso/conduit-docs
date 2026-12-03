@@ -133,17 +133,19 @@ On the base `Economy`:
 | Operation | Returns | Notes |
 |---|---|---|
 | `hasAccount(uuid)` | `CompletableFuture<Boolean>` | |
-| `createAccount(uuid)` / `deleteAccount(uuid)` | `EconomyResult` | |
+| `createAccount(uuid)` / `deleteAccount(uuid)` / `renameAccount(uuid, newName)` | `EconomyResult` | a provider may refuse: the EssentialsX and PlayerPoints bridges answer `ProviderError` to `deleteAccount` and `renameAccount` for an existing account (EssentialsX answers `AccountNotFound` for an unknown one) |
 | `getBalance(uuid)` | `CompletableFuture<Balance>` | `Balance(owner, currency, amount)` |
 | `getBalances(collection)` | `CompletableFuture<Map<UUID,Balance>>` | batch read |
 | `deposit(uuid, amount[, reason])` | `EconomyResult` | amount > 0 |
 | `withdraw(uuid, amount[, reason])` | `EconomyResult` | amount > 0 |
 | `set(uuid, amount)` | `EconomyResult` | amount >= 0 |
-| `transfer(from, to, amount[, reason])` | `EconomyResult` | atomic, amount > 0 |
+| `transfer(from, to, amount[, reason])` | `EconomyResult` | one call, atomicity is the provider's guarantee, amount > 0, `from` and `to` must differ |
 | `canDeposit/canWithdraw(uuid, amount)` | `CompletableFuture<Boolean>` | requires `ECONOMY_PREFLIGHT` |
 | `format(amount)` | `String` | currency-aware formatting |
 
-**Prefer `transfer` over manual withdraw-then-deposit.** `transfer` is atomic: the classic "withdraw succeeded, deposit failed, money vanished" bug cannot happen.
+**Prefer `transfer` over manual withdraw-then-deposit.** `transfer` is a single call, and the provider is responsible for moving the money as one unit, so your plugin does not own the "withdraw succeeded, deposit failed" case. Whether the move is atomic is the provider's guarantee. The [EssentialsX bridge](/docs/installation#essentialsx-bridge) debits, then credits, and writes the old balance back if the credit fails: compensated, not atomic. Always read the result: surface a `ProviderError` from `transfer` (log its `message()` and tell the player), do not ignore it. With the EssentialsX bridge the message says whether the debit was rolled back.
+
+**A transfer from an account to itself is refused.** When `from` equals `to`, `transfer` throws `IllegalArgumentException` synchronously, like an invalid amount: the future does not carry it, no interceptor runs, no event fires and no balance changes. Check for it before calling if a player can name themselves as the recipient.
 
 ## 5. Use capabilities before calling gated methods
 

@@ -15,7 +15,7 @@ No. Conduit is economy-only by design. Use LuckPerms for permissions and a chat 
 Money is where Vault's failures hurt most (float corruption, no events, no transactional semantics, no Folia story) and where a correct abstraction has the highest leverage. Permissions are already solved by LuckPerms; chat formatting does not benefit from a single abstraction.
 
 **What server software and Java version do I need?**
-Paper or Folia on Minecraft 26.1+, running Java 25. Bukkit/Spigot are best-effort.
+Paper on Minecraft 26.1+, running Java 25. Conduit declares `folia-supported: true` but has not been run on a Folia server. See [Installation](/docs/installation#folia).
 
 **What license is Conduit under?**
 MIT.
@@ -23,16 +23,16 @@ MIT.
 ## For operators
 
 **I installed Conduit but nothing happened.**
-Conduit stores no money itself. You also need an economy provider or a bridge (for example EssentialsX plus the EssentialsX bridge). See [Installation](/docs/installation) and [Troubleshooting](/docs/troubleshooting).
+Conduit stores no money itself. You also need an economy provider or a bridge (for example EssentialsX plus the EssentialsX bridge, or PlayerPoints plus the PlayerPoints bridge). See [Installation](/docs/installation) and [Troubleshooting](/docs/troubleshooting).
 
 **I have two economy plugins. Which one wins?**
 The highest-priority registration, then earliest registered on ties. Pin a specific one with `economy.provider-override` in the config. See [Configuration](/docs/configuration).
 
 **Does Conduit phone home?**
-Only if you opt in. Metrics default to `enabled: false`, and the update checker (a single startup request to GitHub) can be turned off. Conduit sends nothing while metrics are disabled.
+Yes, unless you turn it off. From 0.3.5 on a newly generated `config.yml` has `metrics.enabled: true`, which sends anonymous usage metrics and error reports to FastStats. Set it to `false` to send nothing. The update checker makes a single startup request to GitHub and can be turned off with `update-checker.enabled: false`. See [Configuration](/docs/configuration).
 
 **Will my old Vault economy data transfer automatically?**
-No automatic transfer. Use `/conduit economy convert <from> <to> --dry-run` to preview, then run it for real. See [Commands](/docs/commands).
+Conduit stores no balances and has no command that copies them between economies. If you keep your economy plugin and install a bridge for it (EssentialsX or PlayerPoints), the balances stay in that plugin and nothing has to transfer. See [Installation](/docs/installation#bridges).
 
 ## For consumer developers
 
@@ -60,7 +60,7 @@ Wrap the resolve-and-handle pattern once in your own plugin (see the helper in t
 ## For provider developers
 
 **Do I need to validate amounts or fire events?**
-No. The dispatch layer that wraps your provider validates amounts (throwing `IllegalArgumentException` synchronously) and fires post-commit events. You implement only the economy behavior. See the [Provider Guide](/docs/provider-guide).
+No. The dispatch layer that wraps your provider validates amounts (throwing `IllegalArgumentException` synchronously) and fires post-commit events. You implement only the economy behavior. The one check your provider must also make itself is refusing a transfer from an account to itself, because the conformance suite calls the provider directly. See the [Provider Guide](/docs/provider-guide#what-you-do-and-do-not-implement).
 
 **How do I expose banks and multi-currency from one backend?**
 Implement both extension interfaces on one class and register under the most-derived type (or a composite interface you declare). The registry's hierarchy walk resolves all views to your single instance.
@@ -72,7 +72,7 @@ Run it against the conformance fixtures in `conduit-test-fixtures`. See [Testing
 It declares the minimum Conduit API your provider needs. The registry refuses to register a provider that requires a newer API than the running runtime, failing fast with a clear message.
 
 **Should I ship my bridge in the Conduit repo?**
-No. Bridges are independent JARs, community-owned by design. The Conduit team maintains a small number of reference bridges (EssentialsX); everything else lives in its own project. See [Building a Bridge](/docs/building-a-bridge).
+No. Bridges are independent JARs, community-owned by design. The Conduit team maintains a small number of reference bridges (EssentialsX and PlayerPoints); everything else lives in its own project. See [Building a Bridge](/docs/building-a-bridge).
 
 ## Roadmap-ish
 

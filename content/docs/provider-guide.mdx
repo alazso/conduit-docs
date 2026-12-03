@@ -41,8 +41,9 @@ You implement the **economy behavior**: storage, balance math, account lifecycle
 - Do **not** re-check for null/negative/zero/scale-overflow amounts. The dispatch boundary already threw `IllegalArgumentException` synchronously before your method is called.
 - Do **not** fire `EconomyTransactionEvent`. The dispatch layer fires it post-commit from your `Success`.
 - Do **not** read `CallerToken` to decide policy. Interceptors handle pre-auth.
+- **Do** refuse a transfer from an account to itself in every `transfer` overload and in `transferIdempotent`: throw `IllegalArgumentException` or resolve to a non-success result, and leave the balance unchanged. The dispatch layer already throws `IllegalArgumentException` for it, but the conformance suite calls your provider directly and checks this case.
 
-This is why the conformance suite (see [Testing & Conformance](/docs/testing-and-conformance)) tests **provider domain behavior**, not validation.
+This is why the conformance suite (see [Testing & Conformance](/docs/testing-and-conformance)) tests **provider domain behavior**, not amount validation.
 
 ### `requiredApiVersion()`
 
@@ -119,6 +120,7 @@ public void onDisable() {
 ## 5. Threading and async
 
 - Do real IO off the main thread. Return a future that completes when the work is done; do not block inside the method.
+- Be safe for concurrent callers. The conformance suite calls `withdraw` and `transfer` from 8 threads at once and fails if the account is overdrawn or money is created or lost.
 - On Folia, respect region threading for any Bukkit-side work. Pure storage logic can run on your own executor.
 - Idempotent operations (`TransactionalEconomy`) must be safe to retry. See the idempotency contract in [Extension Interfaces](/docs/extension-interfaces); a reusable `IdempotencyStore` helper lives in `so.alaz.conduit.api.economy.support`.
 
@@ -128,7 +130,7 @@ public void onDisable() {
 
 ## 7. Prove correctness
 
-Before shipping, run your provider against the conformance fixtures in `conduit-test-fixtures`:
+Before shipping, run your provider against the conformance fixtures in `conduit-test-fixtures` (see [Adding the dependency](/docs/testing-and-conformance#adding-the-dependency)):
 
 ```java
 class MyEconomyConformanceTest extends AbstractEconomyConformanceTest {
@@ -147,6 +149,8 @@ There are matching base classes for banking, multi-currency, and transactional p
 - [ ] `capabilities()` is honest
 - [ ] Returns correct `EconomyResult` cases, including `InsufficientFunds` and `ProviderError`
 - [ ] Does **not** re-validate amounts, fire events, or read caller tokens
+- [ ] Refuses a transfer from an account to itself without changing a balance
+- [ ] Is safe for concurrent callers
 - [ ] Registers under the most-derived type, once, with a sensible `ServicePriority`
 - [ ] Unregisters on disable
 - [ ] Passes the conformance suite

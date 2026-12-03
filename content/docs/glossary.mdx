@@ -21,7 +21,7 @@ description: "Definitions of Conduit terms."
 
 **Currency**: A unit of money with id, names, symbol, decimal places, and formatting. `SimpleCurrency` is the standard record implementation; `SimpleCurrency.ofDefault(id, symbol, decimals)` is the common factory.
 
-**Dispatch layer**: The decoration the registry wraps around every resolved `Economy`. It performs synchronous amount validation, runs pre-auth interceptors, and fires post-commit events, so providers do not.
+**Dispatch layer**: The decoration the registry wraps around every resolved `Economy`. It performs synchronous amount validation, refuses a transfer from an account to itself, runs pre-auth interceptors, and fires post-commit events, so providers do not.
 
 **`EconomyResult`**: The sealed result of a money mutation: `Success`, `InsufficientFunds`, `AccountNotFound`, `CurrencyNotSupported`, `Rejected`, `ProviderError`. Pattern-matched by consumers.
 

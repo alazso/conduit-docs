@@ -5,12 +5,28 @@ description: "Conformance fixtures and MockEconomy for tests."
 
 Conduit ships a `conduit-test-fixtures` module so provider and bridge authors can prove their implementation behaves like every other Conduit economy. Consumers can use the same fixtures to test their plugins against a real, in-memory economy.
 
+## Adding the dependency
+
+`so.alaz.conduit:conduit-test-fixtures` is published to `https://repo.alaz.so/releases` from 0.3.5 on, with the same version as `conduit-api`.
+
+```kotlin
+repositories {
+    maven("https://repo.alaz.so/releases")
+}
+
+dependencies {
+    testImplementation("so.alaz.conduit:conduit-test-fixtures:CONDUIT_VERSION")
+}
+```
+
+It brings `conduit-api`, JUnit 5 (`junit-jupiter`) and AssertJ (`assertj-core`) in transitively.
+
 ## What is in `conduit-test-fixtures`
 
 | Class (package `so.alaz.conduit.testing`) | Purpose |
 |---|---|
-| `MockEconomy` | A full in-memory economy implementing `BankingEconomy`, `MultiCurrencyEconomy`, and `TransactionalEconomy`. Operations complete synchronously. |
-| `AbstractEconomyConformanceTest` | Base test enforcing core `Economy` domain behavior. |
+| `MockEconomy` | A full in-memory economy implementing `BankingEconomy`, `MultiCurrencyEconomy`, and `TransactionalEconomy`. Operations complete synchronously. Safe for concurrent callers: every operation runs under one monitor. |
+| `AbstractEconomyConformanceTest` | Base test enforcing core `Economy` domain behavior, including self-transfer, concurrency and a reference-model run. |
 | `AbstractBankingEconomyConformanceTest` | Banking contract. |
 | `AbstractMultiCurrencyEconomyConformanceTest` | Multi-currency contract. |
 | `AbstractTransactionalEconomyConformanceTest` | History + idempotency contract. |
@@ -30,7 +46,20 @@ class MyEconomyConformanceTest extends AbstractEconomyConformanceTest {
 }
 ```
 
-The base class runs a battery of tests: deposits, withdrawals, transfers, balance queries, account lifecycle, and the correct `EconomyResult` cases (for example `InsufficientFunds` on overdraft). If your provider also implements banking, multi-currency, or transactional behavior, extend those base classes too:
+The base class calls `createEconomy()` before every test and runs a battery of tests: deposits, withdrawals, transfers, balance queries, account lifecycle, and the correct `EconomyResult` cases (for example `InsufficientFunds` on overdraft). It also runs these cases:
+
+| Test | What it requires |
+|---|---|
+| `transfer_to_the_same_account_is_refused_and_changes_nothing` | Both `transfer` overloads, called with the same account as source and destination, throw `IllegalArgumentException` or resolve to a non-success result, and the balance is unchanged. |
+| `concurrent_withdrawals_never_overdraw` | 8 threads each try 7 withdrawals of 10.00 from an account holding 100.00. Exactly 10 succeed and the balance ends at 0.00. |
+| `concurrent_opposite_transfers_conserve_supply` | 8 threads run 200 transfers each between two accounts holding 10000.00, half of them 3.00 one way and half 2.00 the other. Every transfer succeeds and the balances end at 9200.00 and 10800.00. |
+| `random_operation_sequence_matches_reference_model` | 3000 seeded random deposits, withdrawals, transfers, `set` calls and self-transfers over 6 accounts, with whole-number amounts. After every step each balance equals a reference model, and a withdrawal or transfer larger than the balance resolves to `InsufficientFunds`. |
+
+The concurrency cases call the provider from several threads at once, so a provider must be safe for concurrent callers to pass. The model run expects every deposit of 1 to 50 and every `set` of 0 to 499 to succeed.
+
+`AbstractMultiCurrencyEconomyConformanceTest` has the same self-transfer case for `transfer(from, to, amount, currency)`. `AbstractTransactionalEconomyConformanceTest` requires `transferIdempotent` from an account to itself to be refused on the first call and on a replay of the same `operationId`.
+
+If your provider also implements banking, multi-currency, or transactional behavior, extend those base classes too:
 
 ```java
 class MyEconomyBankingConformanceTest extends AbstractBankingEconomyConformanceTest {
@@ -42,7 +71,9 @@ Green conformance is the quality bar for shipping a provider or bridge.
 
 ### What conformance does and does not check
 
-It checks **provider domain behavior**: that your storage and balance logic are correct and that you return the right result cases. It does **not** check amount validation, event firing, or interceptors, because those belong to the dispatch layer that `conduit-core` wraps around your provider, not to the provider itself. Do not add re-validation to pass tests; the suite does not expect it.
+It checks **provider domain behavior**: that your storage and balance logic are correct and that you return the right result cases. It does **not** check amount validation, event firing, or interceptors, because those belong to the dispatch layer that `conduit-core` wraps around your provider, not to the provider itself. Do not add amount re-validation to pass tests; the suite does not expect it.
+
+Self-transfer is the exception: the dispatch layer refuses it with `IllegalArgumentException`, and the suite also requires the provider itself to refuse it, because the suite calls the provider directly. `MockEconomy` throws `IllegalArgumentException` for it.
 
 ## Using `MockEconomy` in your consumer tests
 
