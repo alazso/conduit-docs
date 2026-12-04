@@ -14,6 +14,8 @@ economy.getBalance(uuid).thenAccept(balance -> {
 });
 ```
 
+An account with no record reads zero. A failed read fails the future; it never reads as zero.
+
 ## How do I give or take money?
 
 ```java
@@ -25,18 +27,20 @@ Handle the returned `EconomyResult` if you care about success or failure.
 
 ## How do I safely pay one player from another?
 
-Use a single `transfer` call, never manual withdraw+deposit. Atomicity is the provider's guarantee (the [EssentialsX bridge](/docs/installation#essentialsx-bridge) compensates instead), so handle a `ProviderError` result:
+Use a single `transfer` call, never manual withdraw+deposit. Only a provider that declares `Capability.ECONOMY_ATOMIC_TRANSFER` promises that a failed transfer debits nothing, and neither first-party bridge declares it (the [EssentialsX bridge](/docs/installation#essentialsx-bridge) compensates instead). `InsufficientFunds` and `ProviderError` mean nothing moved; `Indeterminate` means nobody knows whether it moved:
 
 ```java
 economy.transfer(fromUuid, toUuid, price, "trade")
     .thenAccept(result -> {
         if (result instanceof EconomyResult.InsufficientFunds f) {
             // payer is broke; nothing was moved
+        } else if (result instanceof EconomyResult.Indeterminate i) {
+            // outcome unknown: do not refund, do not report a failure; keep the trade pending
         }
     });
 ```
 
-`transfer` throws `IllegalArgumentException` synchronously when `fromUuid` equals `toUuid`, so refuse a player paying themselves before you call it.
+`transfer` throws `IllegalArgumentException` (`transfer source and destination must differ: <uuid>`) synchronously when `fromUuid` equals `toUuid`, so refuse a player paying themselves before you call it.
 
 ## How do I check whether a player can afford something?
 
@@ -68,6 +72,23 @@ Conduit.whenProviderAvailable(Economy.class, economy -> {
 });
 ```
 
+It runs once. A handle stored from it is never replaced and is retired when its provider leaves.
+
+## How do I keep a stored economy current?
+
+Subscribe once in `onEnable` and store each handle in a `volatile` field:
+
+```java
+private volatile Economy economy;   // written by the subscription, read by commands and listeners
+
+@Override
+public void onEnable() {
+    Conduit.subscribeProvider(Economy.class, this, handle -> this.economy = handle);
+}
+```
+
+The consumer runs now if a provider is registered, and again after every change of the active provider. It runs on a thread inside a registry call, so it only stores the handle. The subscription ends when your plugin is disabled. Until a provider registers, the field is null: check it before each call. See the [Consumer Guide](/docs/consumer-guide#plugins-that-keep-the-economy).
+
 ## How do I react when any money moves?
 
 Listen to the post-commit event:
@@ -80,7 +101,7 @@ public void onTxn(EconomyTransactionEvent event) {
 }
 ```
 
-The handler runs on an async thread, so schedule any Bukkit API call back onto the main thread. Idempotent operations publish no event; see [Events & Interceptors](/docs/events-and-interceptors#economytransactionevent) for which operations do.
+The handler runs on an async thread, so schedule any Bukkit API call back onto the main thread. Conduit publishes one event per entry of a fresh `Success`, keyed calls included, and none for a replay. `event.getOperationId()` pairs the two events of a transfer on a provider with operation ids. See [Events & Interceptors](/docs/events-and-interceptors#economytransactionevent).
 
 ## How do I block a transaction before it happens?
 
@@ -90,7 +111,7 @@ Register an interceptor (synchronous, vetoing):
 registry.registerInterceptor(ctx -> isAllowed(ctx), this, ServicePriority.High);
 ```
 
-Return `false` to abort; the operation resolves to `EconomyResult.Rejected`. See [Events & Interceptors](/docs/events-and-interceptors).
+Return `false` to abort; the operation resolves to `EconomyResult.Rejected` with code `interceptor_veto`. An interceptor that throws vetoes the same way. Interceptors see only mutations made through Conduit: a change made by the economy plugin itself, such as EssentialsX `/eco`, runs no interceptor. See [Events & Interceptors](/docs/events-and-interceptors).
 
 ## How do I attribute transactions to my plugin?
 
@@ -100,6 +121,44 @@ CallerToken.runWith(token, () -> economy.deposit(uuid, amount, "sale"));
 ```
 
 The token is attribution, not authentication. See [Caller Identity](/docs/caller-identity) for when it is bound and when to rebind it.
+
+## How do I handle an unknown outcome?
+
+An `EconomyResult.Indeterminate` mutation may have committed. Do not refund, do not tell the player it failed, and do not resubmit it without an operation id. Conduit never retries a mutation.
+
+```java
+economy.withdraw(uuid, price, "shop purchase").thenAccept(result -> result
+    .ifSuccess(s -> deliver(order))
+    .ifIndeterminate(i -> holdAndReport(order, i.describe()))   // keep the order pending
+    .ifFailure(r -> cancel(order)));                            // known no effect
+```
+
+On a `TransactionalEconomy`, resubmit the same request with the same operation id (see [exactly-once payouts](#how-do-i-make-a-payout-that-is-safe-to-retry-exactly-once)): if the first attempt committed, the answer is its stored `Success` with `replayed()` set. `findOperation(operationId)` answers the same question without resubmitting; a lookup that fails means "unknown", never "not committed". On any other provider there is no safe automatic recovery: keep the action pending and report it.
+
+## How do I use a specific provider?
+
+Resolve it by its id (`Economy.getName()`, compared ignoring case), whether it is active or not:
+
+```java
+Conduit.getRegistry().getProvider("EssentialsX")   // Optional<Economy>
+    .ifPresent(essentials -> essentials.getBalance(uuid).thenAccept(b -> { /* ... */ }));
+
+List<Economy> all = Conduit.getRegistry().getProviders(Economy.class);   // every registered backend, in priority order
+```
+
+The handle stays bound to that provider. After the provider leaves, its mutations answer `Rejected(provider_retired)` and its reads fail with `ProviderNotFoundException`.
+
+## How do I check which Conduit is running?
+
+```java
+try {
+    String contract = Conduit.runtimeApiVersion();   // "1.1" on Conduit 0.4.0
+} catch (LinkageError conduitTooOld) {
+    // Conduit 0.3.x has no runtimeApiVersion(): disable the features that need 0.4.0
+}
+```
+
+`Conduit.API_VERSION` is a compile-time constant: in your plugin it holds the contract you compiled against, not the running one. Call `runtimeApiVersion()` first in `onEnable`, before a contract 1.1 method such as `subscribeProvider`.
 
 ## How do I work with banks?
 
@@ -113,6 +172,8 @@ Conduit.getRegistry().getProvider(BankingEconomy.class).ifPresent(bank -> {
 });
 ```
 
+`getProvider(BankingEconomy.class)` is present only when the active backend implements it. `BankingEconomy` is `@ApiStatus.Experimental`.
+
 ## How do I use multiple currencies?
 
 ```java
@@ -122,6 +183,14 @@ Conduit.getRegistry().getProvider(MultiCurrencyEconomy.class).ifPresent(multi ->
     multi.deposit(uuid, new BigDecimal("5"), gems);
 });
 ```
+
+The builder takes a currency on any handle:
+
+```java
+economy.transaction().deposit(uuid, amount).currency(gems).execute();
+```
+
+Conduit finds the currency by `Currency.id()`. A currency the provider does not know answers `CurrencyNotSupported` on a multi-currency provider and `Unsupported("currency")` on any other.
 
 ## How do I read transaction history?
 
@@ -134,15 +203,33 @@ Conduit.getRegistry().getProvider(TransactionalEconomy.class).ifPresent(txnEco -
 
 ## How do I make a payout that is safe to retry (exactly-once)?
 
-Use the idempotent variants with a stable `operationId`:
+Give the payout a stable operation id and submit it with `idempotencyKey`:
 
 ```java
-UUID opId = deterministicIdFor(payout);   // same id for the same logical payout
-txnEco.depositIdempotent(uuid, amount, opId)
-    .thenAccept(result -> { /* re-submitting opId returns the original result */ });
+UUID opId = UUID.nameUUIDFromBytes(("quests:payout:" + payoutId).getBytes(StandardCharsets.UTF_8));   // same id for the same logical payout
+
+economy.transaction()
+    .deposit(uuid, amount)
+    .idempotencyKey(opId)
+    .reason("quest payout")
+    .execute()
+    .thenAccept(result -> {
+        switch (result) {
+            case EconomyResult.Success s       -> markPaid(payoutId);    // s.replayed() is true when an earlier attempt had committed
+            case EconomyResult.Indeterminate i -> keepPending(payoutId); // try again later with the same opId
+            default                            -> markFailed(payoutId);  // known no effect
+        }
+    });
 ```
 
-Re-submitting the same `opId` with the same parameters returns the original result without double-paying. Different parameters under the same `opId` fail with `IdempotencyMismatchException`. See [Extension Interfaces](/docs/extension-interfaces).
+On a `TransactionalEconomy` handle, `depositIdempotent(uuid, amount, opId)`, `withdrawIdempotent` and `transferIdempotent` do the same.
+
+- A provider that is not a `TransactionalEconomy` answers `Unsupported("idempotency")` without being called. Neither first-party bridge is one.
+- A resubmission with the same kind, account, counterparty, currency id and amount returns the stored `Success` with `replayed()` true, moves no money and publishes no event.
+- The same id with any other parameters, another account included, fails the future with `IdempotencyMismatchException`. An operation id is unique per provider, not per account.
+- After an `Indeterminate`, resubmit with the same id, or call `findOperation(opId)` on the `TransactionalEconomy`.
+
+See [Extension Interfaces](/docs/extension-interfaces).
 
 ## How do I build a leaderboard?
 
@@ -156,6 +243,8 @@ Conduit.getRegistry().getProvider(LeaderboardEconomy.class).ifPresent(board -> {
 });
 ```
 
+`board.getTopBalances(currency, 0, 10)` ranks by another currency. For a currency the provider does not rank, the future fails with `UnsupportedOperationException`.
+
 ## How do I attach analytics tags to a transaction?
 
 Use the `TransactionBuilder`:
@@ -164,13 +253,14 @@ Use the `TransactionBuilder`:
 economy.transaction()
     .withdraw(uuid, price)
     .reason("shop purchase")
+    .actor(playerUuid)
     .metadata("shop_id", "spawn-market")
     .metadata("item_id", "diamond_sword")
     .execute()
     .thenAccept(result -> { /* ... */ });
 ```
 
-The metadata rides along on the `Transaction` and is visible to event listeners.
+The request carries the metadata and the actor to the provider, which records the actor on its entries. The event carries the provider's entry, and Conduit copies the request's metadata onto the event's copy only when the entry has no metadata of its own. The key `conduit.native-type` is reserved: a request whose metadata holds it cannot be built, and `execute()` throws `IllegalArgumentException`.
 
 ## How do I degrade gracefully when a feature is missing?
 
@@ -193,6 +283,8 @@ economy.deposit(uuid, amount, "reward").thenAccept(result -> {
     });
 });
 ```
+
+The callback runs on a thread the provider chooses: the main thread for an EssentialsX bridge balance change, an async thread for PlayerPoints. Scheduling as shown is correct in both cases.
 
 On Folia you would use the region or entity scheduler instead, but Conduit has not been tested on Folia (see [Folia](/docs/installation#folia)).
 

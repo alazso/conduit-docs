@@ -14,7 +14,7 @@ This guide is for plugin developers porting a Vault **consumer** (a plugin that 
 | Synchronous: results return immediately | Async: results arrive via `CompletableFuture` |
 | `double` money | `BigDecimal` money |
 | Player names (historically) | `UUID` accounts |
-| Grab provider in `onEnable`, hope load order is right | `whenProviderAvailable`, order-insensitive |
+| Grab provider in `onEnable`, hope load order is right | `subscribeProvider` keeps a handle current, order-insensitive |
 | `boolean` + `EconomyResponse.errorMessage` | Sealed `EconomyResult` you pattern-match |
 | No events | Post-commit events + pre-auth interceptors |
 
@@ -36,7 +36,10 @@ dependencies:
     Conduit:
       load: BEFORE
       required: true
+      join-classpath: true
 ```
+
+`join-classpath: true` gives your plugin access to the classes of the Conduit plugin, where the API lives.
 
 ```kotlin
 // build.gradle.kts
@@ -68,18 +71,19 @@ public void onEnable() {
 }
 ```
 
-**After (Conduit):** the presence check, the null check, the self-disable, and the load-order risk all disappear.
+**After (Conduit):** the presence check, the self-disable, and the load-order risk all disappear.
 
 ```java
+private volatile Economy economy;   // written by the subscription, read by commands and listeners
+
 @Override
 public void onEnable() {
-    // nothing required here; resolution is order-insensitive
-}
-
-private void useEconomy(Consumer<Economy> action) {
-    Conduit.whenProviderAvailable(Economy.class, action);
+    // Runs now if a provider is registered, and again after every change of the active provider.
+    Conduit.subscribeProvider(Economy.class, this, handle -> this.economy = handle);
 }
 ```
+
+The consumer runs on a thread inside a registry call, so it only stores the handle. Until a provider registers, `economy` is null: read the field into a local variable and check it before each call. The subscription ends when your plugin is disabled. For a one-time action at startup, `Conduit.whenProviderAvailable(Economy.class, economy -> ...)` runs once, as soon as a provider exists.
 
 ## Depositing
 
@@ -103,7 +107,7 @@ economy.deposit(player.getUniqueId(), new BigDecimal("100.00"), "daily reward")
     });
 ```
 
-Note three improvements for free: it returns a future, so the provider can do the work off the main thread (both first-party bridges do), it is `BigDecimal`, and the `"daily reward"` reason is now part of the transaction record and the event stream.
+Note three improvements for free: it returns a future, so the provider chooses the thread (the PlayerPoints bridge works on an async thread; the EssentialsX bridge applies balance changes on the main thread, where EssentialsX applies its own), it is `BigDecimal`, and the `"daily reward"` reason is now part of the transaction record and the event stream.
 
 ## Checking and withdrawing
 
@@ -124,6 +128,7 @@ economy.withdraw(player.getUniqueId(), price, "shop purchase")
         switch (result) {
             case EconomyResult.Success s -> grantItem();         // marshal to main thread first
             case EconomyResult.InsufficientFunds f -> tell(player, "You need " + f.requested());
+            case EconomyResult.Indeterminate i -> holdAndReport(player, i);  // outcome unknown: never a failed purchase
             default -> tell(player, "Purchase failed.");
         }
     });
@@ -135,7 +140,7 @@ If you genuinely need a preflight check, use `canWithdraw` (guarded by `Capabili
 
 **Before:** withdraw from one, deposit to the other, and hope nothing fails in between (the classic dupe/loss bug).
 
-**After:** one call. Atomicity is the provider's guarantee; see [Consumer Guide](/docs/consumer-guide#4-the-operations-you-have).
+**After:** one call. Only a provider that declares `Capability.ECONOMY_ATOMIC_TRANSFER` promises that a failed transfer debits nothing; neither first-party bridge declares it, and both compensate instead. `ProviderError` means nothing changed, and `Indeterminate` means the outcome is unknown: never refund or report a failure for it. See [Consumer Guide](/docs/consumer-guide#4-the-operations-you-have).
 
 ```java
 economy.transfer(fromUuid, toUuid, amount, "player payment")
@@ -154,7 +159,7 @@ economy.getBalance(uuid).thenAccept(balance ->
 ## Things that need rethinking, not translating
 
 - **Synchronous flow.** Any code that read a Vault balance and immediately branched on it must become a `thenAccept`/`thenCompose` chain. You cannot return a balance synchronously from Conduit.
-- **Main-thread Bukkit calls.** Inside a future callback you are usually off the main thread (both first-party bridges complete their futures on an async thread), and inside an `EconomyTransactionEvent` or `EconomyAccountEvent` handler you always are. Marshal back with your scheduler before sending messages or touching the world.
+- **Main-thread Bukkit calls.** The provider chooses the thread that completes a future (an async thread with PlayerPoints, the main thread for an EssentialsX bridge balance change), so a future callback cannot assume either, and inside an `EconomyTransactionEvent` or `EconomyAccountEvent` handler you always are. Marshal back with your scheduler before sending messages or touching the world.
 - **`double` arithmetic.** Replace with `BigDecimal`. Use `new BigDecimal("100.00")` (string constructor) or `BigDecimal.valueOf(long)`, never `new BigDecimal(double)`.
 - **Permissions / chat.** Vault also fronted permissions and chat. Conduit does **not**. Use LuckPerms and a chat plugin directly for those.
 
@@ -166,7 +171,10 @@ Once migrated, you can do things Vault could not express at all:
 - Veto transactions with an [interceptor](/docs/events-and-interceptors) (anti-cheat, limits).
 - Use [banks, multi-currency, history, leaderboards](/docs/extension-interfaces) when the provider supports them.
 - Attribute your transactions with [`CallerToken`](/docs/caller-identity).
-- Tag transactions with metadata for analytics via the `TransactionBuilder`.
+- Tell an unknown outcome from a failure: a mutation whose outcome nobody can state answers `Indeterminate`, and `ProviderError` means nothing changed.
+- Make payouts exactly-once with `idempotencyKey` on a `TransactionalEconomy` (see [How-To Recipes](/docs/how-to#how-do-i-make-a-payout-that-is-safe-to-retry-exactly-once)).
+- Keep a stored economy current across provider changes with `Conduit.subscribeProvider`.
+- Tag transactions with a reason, an actor and metadata via the `TransactionBuilder`.
 
 ## Migrating balances between economies (operators)
 
@@ -174,12 +182,13 @@ Conduit has no command that copies balances from one economy to another. If you 
 
 ## Porting checklist
 
-- [ ] Swap `depend: [Vault]` for a Conduit `paper-plugin.yml` dependency
-- [ ] Replace `getRegistration` hookup with `whenProviderAvailable`
+- [ ] Swap `depend: [Vault]` for a Conduit `paper-plugin.yml` dependency with `join-classpath: true`
+- [ ] Replace `getRegistration` hookup with `subscribeProvider` (or `whenProviderAvailable` for a one-time action)
 - [ ] Convert every economy call to its async `CompletableFuture` form
 - [ ] Replace `double` with `BigDecimal` end to end
 - [ ] Replace name lookups with `UUID`
 - [ ] Pattern-match `EconomyResult` instead of checking a boolean
+- [ ] Handle `Unsupported` and `Indeterminate` in every `switch` over `EconomyResult`
 - [ ] Replace manual withdraw+deposit with `transfer`
 - [ ] Marshal back to the main thread before Bukkit calls in callbacks
 - [ ] (Optional) bind a `CallerToken`, listen to events, add interceptors
