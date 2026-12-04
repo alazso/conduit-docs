@@ -60,6 +60,8 @@ The base class calls `createEconomy()` before every test and runs a battery of t
 - `prepareAccount(Economy, UUID)` makes an account exist before a case uses it. The default calls `createAccount` and accepts `Success` or `Unsupported`. Override it when accounts appear another way, for example on a player's first join.
 - `openingBalance()` states the balance of a new account; the default is zero. `fresh_account_has_zero_balance` compares with it.
 
+`AbstractMultiCurrencyEconomyConformanceTest` has the hook `openingBalance(Currency)`: the balance of a new account in each currency, zero by default. Override it when a new account starts with a balance in one or more currencies.
+
 A case that needs something the provider declines, such as a working `deleteAccount`, is skipped through a JUnit assumption. The suite also runs these cases:
 
 | Test | What it requires |
