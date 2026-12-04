@@ -16,7 +16,7 @@ A condensed map of `conduit-api`. This is a quick reference, not a substitute fo
 | `getEconomy()` | `Economy` | throws `ProviderNotFoundException` if none |
 | `findEconomy()` | `Optional<Economy>` | empty if none |
 | `whenProviderAvailable(Class<T>, Consumer<T>)` | `void` | order-insensitive; runs once, and the handle it receives is never replaced (it is retired after its backend leaves) |
-| `subscribeProvider(Class<T extends Economy>, Plugin, Consumer<T>)` | `void` | runs now if a provider is present and again after every change of the active provider; not called when the last provider leaves or when the new active backend does not implement the service, and the handle it holds then keeps serving its backend until that backend leaves; removed when the plugin is disabled |
+| `subscribeProvider(Class<T extends Economy>, Plugin, Consumer<T>)` | `void` | runs now if a provider is present and again after every change of the active provider; not called when the last provider leaves or when the new active backend does not implement the service, and the handle it holds then keeps serving its backend until that backend leaves; removed when the plugin is disabled; throws `IllegalStateException` for a plugin that is not enabled |
 | `deposit` / `withdraw` (account, amount, reason) | `CompletableFuture<EconomyResult>` | `@ApiStatus.Experimental`; account is `UUID` or `OfflinePlayer`, amount is `BigDecimal` or `long`; completed `ProviderError` if no provider |
 | `transfer` (from, to, amount, reason) | `CompletableFuture<EconomyResult>` | `@ApiStatus.Experimental`; same overloads and no-provider result as `deposit` |
 | `balance(UUID)` / `balance(OfflinePlayer)` | `CompletableFuture<Balance>` | `@ApiStatus.Experimental`; fails with `ProviderNotFoundException` if no provider |
@@ -70,6 +70,8 @@ Account lifecycle, for a provider that declares `"1.1"` or later:
 - `accountsWith*`: a set, possibly empty, never a decline; a failed read completes exceptionally.
 - `getBalance`: zero for an account with no record; a failed read completes exceptionally, never zero.
 - A lifecycle `Success` has the account, the default currency, the balance at completion, a null `transaction`, no entries and `replayed` false.
+
+Through a handle, a lifecycle call (`createAccount`, `deleteAccount`, `renameAccount`, and `createBank`, `deleteBank` and `setBankMemberPermission` on a `BankingEconomy`) whose provider throws completes exceptionally with that exception, and one whose provider returns no future completes exceptionally with `IllegalStateException`. Neither becomes a result, and neither publishes an event.
 
 ## `economy.MutationRequest`
 
@@ -229,7 +231,8 @@ record ProviderInfo<T>(Optional<T> activeProvider, List<T> allProviders,
 
 - `getProvider(X.class)` and `requireProvider(X.class)`, for `Economy` or an extension interface, return the handle of the active backend only if that backend implements `X`. `getProviders(X.class)` lists every backend that implements `X`.
 - `getProvider(String)` finds an economy provider by id, active or not.
-- `register(Economy, Plugin, ServicePriority)` throws `IllegalStateException` for an instance or an id that is already registered, and `IllegalArgumentException` for a provider that requires a newer contract. `unregister(Economy)` does nothing for a provider that is not registered.
+- `register(Economy, Plugin, ServicePriority)` throws `IllegalStateException` for a plugin that is not enabled and for an instance or an id that is already registered, and `IllegalArgumentException` for a provider that requires a newer contract. `unregister(Economy)` does nothing for a provider that is not registered.
+- `subscribeProvider`, `registerCaller` and `registerInterceptor` also throw `IllegalStateException` for a plugin that is not enabled (`Plugin <name> is not enabled.`). When a plugin is disabled, Conduit removes its providers, interceptors, provider subscriptions and caller token. A `whenProviderAvailable` consumer has no owner and is not removed; it leaves the registry when it has run.
 - The typed `register` and `unregister` are deprecated for economy providers; the typed `register` throws `IllegalArgumentException` for a provider that is not an instance of the service type.
 - Every economy reference the registry returns is a handle bound to one backend. After its provider unregisters, or its plugin is disabled, the handle is retired: mutations and account calls answer `Rejected(provider_retired)`, and reads fail with `ProviderNotFoundException`.
 
@@ -279,6 +282,6 @@ See [Events & Interceptors](/docs/events-and-interceptors).
 ## Provider support (`economy.support.*`)
 
 - `AbstractEconomyProvider`: base class of a native provider. Constructor `(String name, Currency defaultCurrency, Set<Capability> capabilities)`; `requiredApiVersion()` returns `"1.1"`; `execute(MutationRequest)` is abstract; the classic and currency mutation methods are final and build one request each; helpers `success`, `insufficient` and `transaction`.
-- `IdempotencyStore`: `@Deprecated(since = "0.4.0", forRemoval = true)`. Use `so.alaz.conduit.testing.IdempotencyStore` from `conduit-test-fixtures` in tests.
+- `IdempotencyStore`: `@Deprecated(since = "0.4.0", forRemoval = true)`. It keys a result by the pair of account and operation id, while contract 1.1 makes an operation id unique per provider. Use `so.alaz.conduit.testing.IdempotencyStore` from `conduit-test-fixtures` in tests; it is keyed by the operation id alone.
 
-`economy.TransactionContext` is `@Deprecated(since = "0.4.0")`: a provider reads metadata from `MutationRequest.metadata()`.
+`economy.TransactionContext` is `@Deprecated(since = "0.4.0")`: a provider reads metadata from `MutationRequest.metadata()`. In 0.4.x Conduit still copies metadata bound through it into the request it builds for a convenience method of a handle (the classic mutation methods, the `MultiCurrencyEconomy` overloads and the keyed `*Idempotent` methods). A request built by `TransactionBuilder` or passed to `execute` carries only its own metadata.

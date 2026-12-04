@@ -25,7 +25,7 @@ A plugin that calls Conduit and was compiled against 0.3.x still loads, but it c
 
 ### Provider override
 
-When `economy.provider-override` in `config.yml` names no registered provider, `/conduit info` shows the line `Provider override '<name>' matches no registered provider`, and once every plugin has enabled, Conduit logs a warning that names the provider active by priority instead. The active provider is then chosen by priority, as before.
+When `economy.provider-override` in `config.yml` names no registered provider, `/conduit info` shows the line `Provider override '<name>' matches no registered provider`, and once every plugin has enabled, Conduit logs a warning that names the provider active by priority instead. The warning is not logged while the server stops. The active provider is then chosen by priority, as before.
 
 ### Metrics
 
@@ -37,7 +37,7 @@ The balance placeholders show only a balance read from the current provider: aft
 
 ### Disabled plugins
 
-When a plugin is disabled, Conduit removes its providers, interceptors, provider subscriptions and caller token. The interceptor of a disabled plugin is no longer consulted.
+When a plugin is disabled, Conduit removes its providers, interceptors, provider subscriptions and caller token. The interceptor of a disabled plugin is no longer consulted. Conduit refuses these registrations from a plugin that is not enabled, so a registration made after the plugin is disabled, for example from a later task, is refused instead of left behind.
 
 ### What interceptors see
 
@@ -76,7 +76,7 @@ PlayerPoints bridge:
 | Unknown | `Indeterminate` |
 
 - `Unsupported(feature)`: the provider cannot perform this kind of request, and it was not called. A request with an operation id to a provider that is not a `TransactionalEconomy` answers `Unsupported("idempotency")`. A currency other than the default on a provider that is not multi-currency answers `Unsupported("currency")`. Both bridges answer `createAccount`, `deleteAccount` and `renameAccount` with `Unsupported`. A builder combination that threw `IllegalStateException` in 0.3.x now resolves to one of these answers.
-- `Indeterminate(operationId, message, cause)`: nobody can say whether the mutation committed. Conduit answers with it when the provider throws, completes its future exceptionally, or returns a null future or a null result; in 0.3.x the future failed. A bridge answers with it when a write may have landed. `ProviderError` now always means that nothing changed. `IdempotencyMismatchException` still fails the future.
+- `Indeterminate(operationId, message, cause)`: nobody can say whether the mutation committed. Conduit answers with it when the provider throws, completes its future exceptionally, or returns a null future or a null result; in 0.3.x a throw or a null future reached the caller as an exception, an exceptional completion failed the future, and a null result completed it with null. A bridge answers with it when a write may have landed. `ProviderError` now always means that nothing changed. `IdempotencyMismatchException` still fails the future.
 
 An exhaustive `switch` without a `default` needs both new arms:
 
@@ -113,6 +113,7 @@ Code that builds a `Success` or a `Rejected` with the old constructors keeps com
 - `ActiveProviderChangeEvent` fires for `Economy` only, once per change of the active backend, with handles as payload. `getNewProvider()` is null when the last provider leaves, and `getPreviousProvider()` is retired when its provider has left. Other service types no longer get change events.
 - `ProviderRegisterEvent` and `ProviderUnregisterEvent` carry the raw provider instance. An economy provider is reported under the service type `Economy`.
 - A `whenProviderAvailable` consumer that waits for a service runs after any registry change that makes it available, an unregister or a change of the provider override included, not only after a register.
+- `register`, `subscribeProvider`, `registerCaller` and `registerInterceptor` throw `IllegalStateException` (`Plugin <name> is not enabled.`) for a plugin that is not enabled, for example from `onDisable` or from a task or a `whenProviderAvailable` consumer that runs after the plugin is disabled. In 0.3.x `register`, `registerCaller` and `registerInterceptor` accepted any plugin.
 
 ### `Indeterminate` is never a failure
 
@@ -189,7 +190,7 @@ public final class RewardPlugin extends JavaPlugin {
 
 ### Banks
 
-`BankingEconomy` is `@ApiStatus.Experimental`. Bank mutations (`bankDeposit`, `bankWithdraw`) run through the same interceptors as every other mutation, with one context whose `request` is null. A policy plugin therefore sees no actor, no metadata and no operation id for them, and no idempotency key exists for them. A veto, or an interceptor that throws, answers `Rejected(interceptor_veto)`; in 0.3.x the exception left the bank call. A banking provider that throws, completes its future exceptionally, or returns a null future or a null result is answered with `Indeterminate`, where 0.3.x let the failure through. A banking provider that returns no entry no longer gets a synthesised bank event.
+`BankingEconomy` is `@ApiStatus.Experimental`. Bank mutations (`bankDeposit`, `bankWithdraw`) run through the same interceptors as every other mutation, with one context whose `request` is null. A policy plugin therefore sees no actor, no metadata and no operation id for them, and no idempotency key exists for them. A veto, or an interceptor that throws, answers `Rejected(interceptor_veto)`; in 0.3.x the exception left the bank call. A `bankDeposit` or `bankWithdraw` whose provider throws, completes its future exceptionally, or returns a null future or a null result is answered with `Indeterminate`, where 0.3.x let the failure through. A throw or a missing future from `createBank`, `deleteBank` or `setBankMemberPermission` fails the returned future (see [Builder and reads](#builder-and-reads)). A banking provider that returns no entry no longer gets a synthesised bank event.
 
 ### Keyed calls and idempotency
 
@@ -217,6 +218,7 @@ public final class RewardPlugin extends JavaPlugin {
 
 - `TransactionBuilder.set(UUID, BigDecimal)` and `TransactionBuilder.actor(UUID)` are new. `currency`, `reason`, `metadata`, `actor` and `idempotencyKey` combine freely: `execute()` builds one `MutationRequest` and submits it through `Economy.execute` of the bound economy. A combination the provider cannot serve answers `Unsupported` or `CurrencyNotSupported`. `IllegalStateException` is thrown only when no operation is configured, or when a second one is.
 - A balance or account read that the provider throws from, fails, or answers with a null future completes exceptionally. A failed read is never answered with zero.
+- When a provider throws from `deleteAccount`, `renameAccount`, `createBank`, `deleteBank` or `setBankMemberPermission`, or returns no future, the future the handle returns completes exceptionally with that exception, or with `IllegalStateException` for a missing future, as it does for `createAccount`. In 0.3.x a throw from the provider reached the caller, and a missing future was returned as null (`createBank`, `deleteBank`, `setBankMemberPermission`) or raised `NullPointerException` (`deleteAccount`, `renameAccount`).
 - Every money mutation on a handle runs one pipeline, whichever route built it: the classic methods, the currency overloads, the keyed methods, the builder, the `Conduit` one-liners and `Economy.execute(MutationRequest)`.
 - `Capability.ECONOMY_ATOMIC_TRANSFER` is new. Only a provider that declares it promises that a failed transfer debits nothing; neither first-party bridge declares it.
 - `LeaderboardEconomy.getTopBalances(Currency, int, int)` is new. The default ranks the default currency and fails the future with `UnsupportedOperationException` for any other.
@@ -273,18 +275,18 @@ public void onEnable() {
 
 - In `AbstractEconomyConformanceTest`, `deleteAccount_removes_the_account` is now `deleteAccount_at_zero_removes_the_account_or_is_Unsupported`, `renameAccount_succeeds` is now `renameAccount_of_a_record_succeeds_or_is_Unsupported`, and `fresh_account_has_zero_balance` compares with `openingBalance()`.
 - `AbstractEconomyConformanceTest` has two hooks: `prepareAccount(Economy, UUID)` makes an account exist before a case uses it, for a provider whose accounts appear another way than through `createAccount`, and `openingBalance()` states the balance of a new account. New cases cover entries, exact amounts and the account lifecycle. A case that needs something the provider declines is skipped through a JUnit assumption.
-- In `AbstractTransactionalEconomyConformanceTest`, `same_operationId_on_different_accounts_executes_independently` is now `same_id_on_a_different_account_is_a_mismatch`. The suite needs `paper-api` on the test runtime classpath. Its hooks `restartProvider()` and `failNextLookup()` reopen the provider over the same storage and make the next `findOperation` fail; the cases that need a hook are skipped when it is not available.
+- In `AbstractTransactionalEconomyConformanceTest`, `same_operationId_on_different_accounts_executes_independently` is now `same_id_on_a_different_account_is_a_mismatch`. The suite needs `paper-api` on the test runtime classpath. Its hooks `restartProvider()` and `failNextLookup()` reopen the provider over the same storage and make the next `findOperation` fail; the cases that need a hook are skipped when it is not available. New cases check that `findOperation` finds the operation id of every mutation `Success`, also one the provider assigned to a request without one, that a keyed resubmission under that id is a replay, and that a keyed deposit or withdrawal returns its one entry, fresh and from `findOperation`.
 - In `AbstractBankingEconomyConformanceTest`, `deleting_a_nonexistent_bank_does_not_throw` requires `Rejected` with a code that starts with the provider id. In 0.3.x it required `ProviderError`.
 - `AbstractAtomicTransferConformanceTest` is new, for providers that declare `ECONOMY_ATOMIC_TRANSFER`. The provider's test supplies `failNextTransferBetweenLegs()`.
-- `MockEconomy` serves every mutation through `execute` and declares `ECONOMY_ATOMIC_TRANSFER` by default. `createAccount` for an existing account answers `Rejected` with `mockeconomy:account_exists`, `deleteAccount` with a balance answers `Rejected` with `mockeconomy:balance_not_zero`, and a debit from an account with no record answers `AccountNotFound`. `createBank` for an existing bank answers `Rejected` with `mockeconomy:bank_exists`, and `deleteBank`, `bankDeposit` and `bankWithdraw` for a bank that does not exist answer `Rejected` with `mockeconomy:no_such_bank`; in 0.3.x they answered `ProviderError`. A deleted account leaves a tombstone. Every mutation `Success` carries an operation id, a `set` records an `ADMIN_SET` entry, a keyed transfer returns both entries, and the opening balance is written to history as a `SYSTEM` entry with `conduit.native-type` set to `OPENING`. It has `findOperation`, `failNextTransferBetweenLegs()`, `failNextLookup()`, `Builder.openingBalance(BigDecimal)` and the constant `MockEconomy.OPENING`.
+- `MockEconomy` serves every mutation through `execute` and declares `ECONOMY_ATOMIC_TRANSFER` by default. `createAccount` for an existing account answers `Rejected` with `mockeconomy:account_exists`, `deleteAccount` with a balance answers `Rejected` with `mockeconomy:balance_not_zero`, and a debit from an account with no record answers `AccountNotFound`. `createBank` for an existing bank answers `Rejected` with `mockeconomy:bank_exists`, and `deleteBank`, `bankDeposit` and `bankWithdraw` for a bank that does not exist answer `Rejected` with `mockeconomy:no_such_bank`; in 0.3.x they answered `ProviderError`. A deleted account leaves a tombstone. Every mutation `Success` carries an operation id: the request's, or one the mock assigns and records like a supplied one, so `findOperation` finds it and a keyed resubmission under it with the same parameters is a replay. A `set` records an `ADMIN_SET` entry, a keyed transfer returns both entries, and the opening balance is written to history as a `SYSTEM` entry with `conduit.native-type` set to `OPENING`. It has `findOperation`, `failNextTransferBetweenLegs()`, `failNextLookup()`, `Builder.openingBalance(BigDecimal)` and the constant `MockEconomy.OPENING`.
 
 [Testing & Conformance](/docs/testing-and-conformance) describes the suites.
 
 ## Deprecated
 
 - `ProviderRegistry.register(Class, T, Plugin, ServicePriority)` and `ProviderRegistry.unregister(Class, T)` for economy providers. Use `register(Economy, Plugin, ServicePriority)` and `unregister(Economy)`.
-- `TransactionContext`. A provider reads metadata from `MutationRequest.metadata()`, and a plugin attaches it with `TransactionBuilder.metadata(...)`. In 0.4.x Conduit still copies metadata bound through `TransactionContext` into the request it builds for a convenience call.
-- `so.alaz.conduit.api.economy.support.IdempotencyStore`, for removal. Use `so.alaz.conduit.testing.IdempotencyStore` from `conduit-test-fixtures`. In 0.4.0 the deprecated class reserves the key before it runs the operation, so concurrent submissions of one id execute once and a submission with a conflicting fingerprint fails with `IdempotencyMismatchException` without running. It stores only a `Success`, so a refused or failed submission can be retried under the same id, and it returns a replay as a copy with `replayed` set. In 0.3.x it stored every result and returned the stored instance.
+- `TransactionContext`. A provider reads metadata from `MutationRequest.metadata()`, and a plugin attaches it with `TransactionBuilder.metadata(...)`. In 0.4.x Conduit still copies metadata bound through `TransactionContext` into the request it builds for a convenience call. A request built by `TransactionBuilder` or passed to `execute` carries only its own metadata.
+- `so.alaz.conduit.api.economy.support.IdempotencyStore`, for removal. Use `so.alaz.conduit.testing.IdempotencyStore` from `conduit-test-fixtures`. The deprecated class keeps its key, the pair of account and operation id, while contract 1.1 makes an operation id unique per provider; the replacement is keyed by the operation id alone. In 0.4.0 the deprecated class reserves the key before it runs the operation, so concurrent submissions of one id execute once and a submission with a conflicting fingerprint fails with `IdempotencyMismatchException` without running. It stores only a `Success`, so a refused or failed submission can be retried under the same id, and it returns a replay as a copy with `replayed` set. In 0.3.x it stored every result and returned the stored instance.
 
 ## Removed
 

@@ -87,7 +87,7 @@ public void onEnable() {
 }
 ```
 
-The consumer runs now if a provider is registered, and again after every change of the active provider. It runs on a thread inside a registry call, so it only stores the handle. The subscription ends when your plugin is disabled. Until a provider registers, the field is null: check it before each call. See the [Consumer Guide](/docs/consumer-guide#plugins-that-keep-the-economy).
+The consumer runs now if a provider is registered, and again after every change of the active provider. It runs on a thread inside a registry call, so it only stores the handle. The subscription ends when your plugin is disabled, and a plugin that is not enabled cannot subscribe: the call throws `IllegalStateException`. Until a provider registers, the field is null: check it before each call. See the [Consumer Guide](/docs/consumer-guide#plugins-that-keep-the-economy).
 
 ## How do I react when any money moves?
 

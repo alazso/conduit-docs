@@ -62,6 +62,7 @@ public void onAccount(EconomyAccountEvent event) {
 - An account that a provider creates by itself, on a first credit or a first `set`, fires no `CREATED` and no other account event.
 - `DELETED` fires when `deleteAccount` resolves to a success result.
 - `RENAMED` fires when `renameAccount` resolves to a success result.
+- A lifecycle call whose provider throws, or returns no future, completes exceptionally and fires no account event.
 
 Both first-party bridges answer `createAccount`, `deleteAccount` and `renameAccount` with `Unsupported` without calling EssentialsX or PlayerPoints, so no account event fires with them.
 
@@ -105,7 +106,7 @@ registry.registerInterceptor(myInterceptor, this, ServicePriority.High);
 registry.unregisterInterceptor(myInterceptor);
 ```
 
-When a plugin is disabled, Conduit removes its interceptors.
+When a plugin is disabled, Conduit removes its interceptors. `registerInterceptor` throws `IllegalStateException` for a plugin that is not enabled, so register from `onEnable`.
 
 ### Keyed requests
 

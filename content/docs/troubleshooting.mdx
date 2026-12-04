@@ -32,6 +32,12 @@ description: "Common problems and their fixes."
 
 **Fix:** do not resolve the economy in static initializers or very early bootstrap. In `onEnable`, use `Conduit.subscribeProvider(...)` to keep a current handle or `Conduit.whenProviderAvailable(...)` for a single lookup, or guard with `Conduit.isInitialized()`. Declare Conduit in your `paper-plugin.yml` with `load: BEFORE` and `join-classpath: true`.
 
+## `IllegalStateException: Plugin <name> is not enabled.`
+
+**Cause:** `register`, `subscribeProvider`, `registerCaller` or `registerInterceptor` was called with a plugin that is not enabled: from its `onDisable`, or from a task, a future callback or a `whenProviderAvailable` consumer that ran after the plugin was disabled. Conduit removes a plugin's registrations once, when it is disabled, so it refuses new ones from a plugin that is not enabled.
+
+**Fix:** register from `onEnable`. Code that can run after your plugin is disabled must not register with Conduit.
+
 ## `ProviderNotFoundException`
 
 **Cause:** one of these:
@@ -39,7 +45,7 @@ description: "Common problems and their fixes."
 - `requireProvider(X.class)` for an extension interface such as `TransactionalEconomy` was called while the active provider does not implement `X`, even if another registered provider does.
 - A read on a retired handle: a handle whose provider unregistered or whose plugin was disabled. Its reads (`getBalance`, `hasAccount` and the others) complete exceptionally with this exception.
 
-**Fix:** use `findEconomy()` or `getProvider(X.class)` (both return `Optional`), or `whenProviderAvailable(...)`, if an economy or an extension might be absent, and feature-gate accordingly. A plugin that stores a handle keeps it current with `Conduit.subscribeProvider(...)`, which delivers the new handle after every change of the active provider.
+**Fix:** use `findEconomy()` or `getProvider(X.class)` (both return `Optional`), or `whenProviderAvailable(...)`, if an economy or an extension might be absent, and feature-gate accordingly. A plugin that stores a handle keeps it current with `Conduit.subscribeProvider(...)`, which delivers the new handle after every change of the active provider. When the last provider leaves, the consumer is not called, so the stored handle keeps answering `Rejected(provider_retired)`, and its reads fail with `ProviderNotFoundException`, until a new provider registers and the subscription delivers its handle.
 
 ## `IllegalArgumentException` on deposit/withdraw/transfer
 
@@ -92,7 +98,7 @@ description: "Common problems and their fixes."
 
 **Cause:** the call went to a stored handle whose provider has left: it unregistered, or its plugin was disabled. A retired handle never switches to another provider. Its mutations and account calls answer `Rejected(provider_retired)` without calling the provider, and its reads fail with `ProviderNotFoundException`.
 
-**Fix:** keep the handle current with `Conduit.subscribeProvider(Economy.class, plugin, consumer)`. The consumer receives the new handle after every change of the active provider; store it in a `volatile` field. See [Consumer Guide](/docs/consumer-guide).
+**Fix:** keep the handle current with `Conduit.subscribeProvider(Economy.class, plugin, consumer)`. The consumer receives the new handle after every change of the active provider; store it in a `volatile` field. When the last provider leaves, the consumer is not called, so the stored handle keeps answering `Rejected(provider_retired)`, and its reads fail with `ProviderNotFoundException`, until a new provider registers and the subscription delivers its handle. See [Consumer Guide](/docs/consumer-guide).
 
 ## A mutation answers `Rejected` with `interceptor_veto`
 
@@ -108,9 +114,9 @@ description: "Common problems and their fixes."
 
 ## A mutation answers `Unsupported`
 
-**Cause:** the provider cannot perform this kind of request, and it was not called; nothing changed. `Unsupported("idempotency")` answers a request with an operation id (`idempotencyKey(...)` or a `*Idempotent` method) to a provider that is not a `TransactionalEconomy`. `Unsupported("currency")` answers a currency other than the default on a provider that is not multi-currency. Both bridges answer `createAccount`, `deleteAccount` and `renameAccount` with `Unsupported`.
+**Cause:** the provider cannot perform this kind of request, and it was not called; nothing changed. `Unsupported("idempotency")` has two causes: a keyed request (`idempotencyKey(...)` on the builder) to a provider that is not a `TransactionalEconomy`, or any keyed request, the `*Idempotent` methods included, to a `TransactionalEconomy` that does not implement `execute` itself, such as a provider compiled against 0.3.x. `Unsupported("currency")` answers a currency other than the default on a provider that is not multi-currency. Both bridges answer `createAccount`, `deleteAccount` and `renameAccount` with `Unsupported`.
 
-**Fix:** check `getProvider(TransactionalEconomy.class)` or `getProvider(MultiCurrencyEconomy.class)` before you use those features, and treat `Unsupported` as a known no effect. See [Extension Interfaces](/docs/extension-interfaces).
+**Fix:** check `getProvider(TransactionalEconomy.class)` or `getProvider(MultiCurrencyEconomy.class)` before you use those features, and treat `Unsupported` as a known no effect. A present `getProvider(TransactionalEconomy.class)` does not rule out the second cause of `Unsupported("idempotency")`: such a provider needs a release that implements `execute`. See [Extension Interfaces](/docs/extension-interfaces).
 
 ## A mutation answers `Indeterminate`
 

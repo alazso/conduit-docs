@@ -74,7 +74,7 @@ public final class RewardPlugin extends JavaPlugin {
 
 - The consumer runs now if a provider is registered, and again after every change of the active provider. It is not called when the new active backend does not implement the subscribed service; the handle it holds keeps serving its backend until that backend leaves.
 - Calls to one consumer run one at a time, in the order of the changes, on a thread inside a registry call or a plugin disable. The consumer must not block and must not assume the server thread, so it only stores the handle in a `volatile` field.
-- The subscription ends when your plugin is disabled, or when you call `Conduit.getRegistry().unsubscribeProvider(consumer)`. No `onDisable` code is needed.
+- The subscription ends when your plugin is disabled, or when you call `Conduit.getRegistry().unsubscribeProvider(consumer)`. No `onDisable` code is needed. For a plugin that is not enabled, `subscribeProvider` throws `IllegalStateException`, so subscribe from `onEnable`.
 - When the last provider leaves, the consumer is not called. The stored handle then answers `Rejected(provider_retired)` until a new provider registers and the subscription delivers its handle.
 
 `subscribeProvider` is new in contract 1.1, and on Conduit 0.3.x the call fails with `NoSuchMethodError`. Check the running Conduit first in `onEnable`, and treat a `LinkageError` as "Conduit too old":
@@ -266,6 +266,8 @@ On the base `Economy`:
 | `transaction()` | `TransactionBuilder` | builds one request from an operation plus `currency`, `reason`, `metadata`, `actor` and `idempotencyKey` |
 | `canDeposit/canWithdraw(uuid, amount)` | `CompletableFuture<Boolean>` | requires `ECONOMY_PREFLIGHT` |
 | `format(amount)` | `String` | currency-aware formatting |
+
+A `createAccount`, `deleteAccount` or `renameAccount` whose provider throws, or returns no future, completes exceptionally instead of with a result, so handle the exceptional completion of a lifecycle call as well.
 
 **Prefer `transfer` over manual withdraw-then-deposit.** `transfer` is a single call, and the provider is responsible for moving the money as one unit, so your plugin does not own the "withdraw succeeded, deposit failed" case. Only a provider that declares `Capability.ECONOMY_ATOMIC_TRANSFER` promises that a failed transfer debits nothing, and neither first-party bridge declares it: the [EssentialsX bridge](/docs/installation#essentialsx-bridge) debits, then credits, and writes the debit back if the credit fails. Always read the result. `ProviderError` means nothing changed: log its `message()` and tell the player. `Indeterminate` means the outcome is unknown, for example when the EssentialsX bridge may have written the credit, or when writing the debit back failed and the source may be short. Never refund or report a failure for it.
 

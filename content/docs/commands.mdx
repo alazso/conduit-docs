@@ -47,7 +47,7 @@ Both forms print these lines:
 `give`, `take`, `set` and `pay` run through the same pipeline as a call from a plugin: Conduit checks the amount, runs the interceptors that plugins registered, and publishes the transaction events. Each records the reason `conduit command`, and the player who runs the command as the actor. A command run from the console records no actor.
 
 <Callout title="Changed in 0.4.0">
-Before 0.4.0 the reason was `Admin give by <sender>`, `Admin take by <sender>` or `Admin pay by <sender>`.
+Before 0.4.0 the reason was `Admin give by <sender>`, `Admin take by <sender>` or `Admin pay by <sender>`, `set` recorded no reason, and no command recorded an actor.
 </Callout>
 
 A player argument is a UUID, the exact name of an online player, or the name of an offline player the server has cached. Anything else replies `Unknown player: <name>`.

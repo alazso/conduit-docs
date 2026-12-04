@@ -212,6 +212,7 @@ These rules bind a provider that declares `"1.1"` or later.
 - `renameAccount` creates nothing: an account with no record answers `AccountNotFound`, and a provider without display names answers `Unsupported`.
 - `accountsWithOwnerOf`, `accountsWithMembershipTo` and `accountsWithAccessTo` answer a set, possibly empty, and never decline. A tombstone is in none of them.
 - `getBalance` for an account with no record reads zero, never the opening balance. A failed read completes the future exceptionally and never reads as zero.
+- A lifecycle call that throws, or returns no future, does not become a result: Conduit completes the caller's future exceptionally with that exception, or with `IllegalStateException` for a missing future, and publishes no account event. The same holds for `createBank`, `deleteBank` and `setBankMemberPermission`.
 
 ### Transfers
 
@@ -269,7 +270,7 @@ An economy provider registers by instance with `register(Economy, Plugin, Servic
 
 ### Registration & resolution contract (normative)
 
-1. **Registration by instance.** The provider id is `getName()`, compared ignoring case. Registering a second provider with an id that is already registered throws `IllegalStateException` (`An economy provider with id '<id>' is already registered; provider ids are compared ignoring case.`), and so does registering the same instance twice. A provider that requires a newer contract throws `IllegalArgumentException`.
+1. **Registration by instance.** The provider id is `getName()`, compared ignoring case. Registering a second provider with an id that is already registered throws `IllegalStateException` (`An economy provider with id '<id>' is already registered; provider ids are compared ignoring case.`), and registering the same instance twice throws `IllegalStateException` (`Provider instance already registered: <class name>.`). A provider that requires a newer contract throws `IllegalArgumentException`. A plugin that is not enabled cannot register: `register` throws `IllegalStateException` (`Plugin <name> is not enabled.`), for example from `onDisable` or from a task that runs after the plugin is disabled.
 2. **Selection.** The active provider is the one whose id matches the `economy.provider-override` setting, else the one with the highest `ServicePriority`, else the earliest registered.
 3. **Lookup.** `getProvider(X.class)` returns the active backend's handle only if that backend implements `X`. `getProviders(X.class)` lists every provider that implements `X`, in priority order, and `getProvider(String)` finds an economy provider by id.
 4. **Handles and retirement.** After `unregister`, or after your plugin is disabled, the provider's handle is retired: a mutation through it answers `Rejected(provider_retired)` and a read fails with `ProviderNotFoundException`. A call already handed to your provider completes with your provider's answer. When a plugin is disabled without unregistering, Conduit removes its providers itself.
@@ -292,7 +293,7 @@ public void onDisable() {
 - Be safe for concurrent callers. The conformance suite calls `withdraw` and `transfer` from 8 threads at once and fails if the account is overdrawn or money is created or lost.
 - Bukkit-side work belongs on the main thread (on Folia, the owning region thread; Conduit has not been tested on Folia). Pure storage logic can run on your own executor.
 - Read the caller from `request.caller()`. Never base a decision on it: it is cooperative attribution, not authentication.
-- A `TransactionalEconomy` implements `execute` and `findOperation`, stores each committed keyed result durably in the same transaction that changes the balance, and keeps it across a restart. See the idempotency contract in [Extension Interfaces](/docs/extension-interfaces). `so.alaz.conduit.testing.IdempotencyStore` in `conduit-test-fixtures` is a test helper only, and `so.alaz.conduit.api.economy.support.IdempotencyStore` is deprecated for removal.
+- A `TransactionalEconomy` implements `execute` and `findOperation`, stores each committed keyed result durably in the same transaction that changes the balance, and keeps it across a restart. The transactional suite also requires the operation id you assign to a request without one to be recorded like a supplied one: `findOperation` finds it, and a keyed resubmission under it with the same parameters is a replay. See the idempotency contract in [Extension Interfaces](/docs/extension-interfaces). `so.alaz.conduit.testing.IdempotencyStore` in `conduit-test-fixtures` is a test helper only, and `so.alaz.conduit.api.economy.support.IdempotencyStore` is deprecated for removal.
 
 ## 6. `AbstractEconomyProvider`
 
@@ -341,5 +342,5 @@ The transactional suite also needs `paper-api` on the test runtime classpath. Gr
 - [ ] Refuses a transfer from an account to itself without changing a balance
 - [ ] Is safe for concurrent callers
 - [ ] Registers with `register(economy, this, priority)` last in `onEnable` and unregisters with `unregister(economy)` first in `onDisable`
-- [ ] As a `TransactionalEconomy`, stores keyed results durably and implements `findOperation`
+- [ ] As a `TransactionalEconomy`, stores keyed results durably, records the operation ids it assigns, and implements `findOperation`
 - [ ] Passes the conformance suites that apply

@@ -6,7 +6,7 @@ description: "Attribute operations to the calling plugin with CallerToken."
 Conduit attributes each economy operation to the plugin that binds a `CallerToken` around the call. Every money mutation other than a bank deposit or withdrawal becomes a `MutationRequest` whose `caller()` is the token bound when the call was made: the provider reads it there, an interceptor sees it as `InterceptContext.caller()`, and the transaction event carries it as `EconomyTransactionEvent.getCaller()`. A bank deposit or withdrawal has no request, but its interceptor context and events carry the token the same way. Instead of passing a `String pluginName` parameter with each economy call, you bind a token once around the call site.
 
 <Callout type="warn" title="Attribution, not authentication">
-A `CallerToken` is cooperative attribution. It is not proof of which plugin made a call. `registerCaller` accepts any `Plugin` object, so a plugin can register another plugin's object, and `CallerToken.create(plugin, name)` is public (marked `@ApiStatus.Internal`), so a plugin can mint a token under any name. A plugin that binds nothing shows up as `CallerToken.ANONYMOUS`. Treat the name as a label that well-behaved plugins set, and never base a security or permission decision on it.
+A `CallerToken` is cooperative attribution. It is not proof of which plugin made a call. `registerCaller` accepts any enabled `Plugin` object, so a plugin can register another plugin's object, and `CallerToken.create(plugin, name)` is public (marked `@ApiStatus.Internal`), so a plugin can mint a token under any name. A plugin that binds nothing shows up as `CallerToken.ANONYMOUS`. Treat the name as a label that well-behaved plugins set, and never base a security or permission decision on it.
 </Callout>
 
 ## Why it matters
@@ -23,7 +23,7 @@ Each plugin obtains a token **once**, at startup, tied to its `Plugin` object:
 CallerToken token = Conduit.getRegistry().registerCaller(this); // this = your Plugin
 ```
 
-`registerCaller` is idempotent: calling it again with the same `Plugin` object returns the same token. When a plugin is disabled, Conduit removes its caller token, so `registerCaller` returns a new token once the plugin is enabled again.
+`registerCaller` is idempotent: calling it again with the same `Plugin` object returns the same token. When a plugin is disabled, Conduit removes its caller token, so `registerCaller` returns a new token once the plugin is enabled again. For a plugin that is not enabled, `registerCaller` throws `IllegalStateException`, so call it from `onEnable`.
 
 ## Binding a token at the call site
 

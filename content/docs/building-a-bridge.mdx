@@ -115,7 +115,7 @@ The PlayerPoints bridge does not advertise `ECONOMY_PREFLIGHT`, because any plug
 
 - A change the host refuses answers `Rejected("<id>:<code>", reason)`, with a code that starts with the bridge id in lower case, and the balance stays as it was. The EssentialsX bridge answers `essentialsx:max_money`, `essentialsx:min_money` and `essentialsx:economy_disabled`; the PlayerPoints bridge answers `playerpoints:give_refused`, `playerpoints:take_refused`, `playerpoints:set_refused` and `playerpoints:out_of_range`.
 - A change that the host may have applied answers `Indeterminate`. When your future fails or your method throws during a change, Conduit answers `Indeterminate` for you.
-- A lifecycle call the host cannot perform (`createAccount`, `deleteAccount`, `renameAccount`) answers `Unsupported` without calling the host.
+- A lifecycle call the host cannot perform (`createAccount`, `deleteAccount`, `renameAccount`) answers `Unsupported` without calling the host. A lifecycle call that throws, or returns no future, is not answered `Indeterminate`: Conduit fails the caller's future with that exception, or with `IllegalStateException`.
 - A balance read that the host fails fails the returned future. A balance read for an account the host does not know is zero.
 - A change that cannot start because the bridge is shutting down can answer `Rejected` with `shutting_down` (`EconomyResult.Rejected.SHUTTING_DOWN`) and change nothing, as the EssentialsX bridge does.
 
@@ -154,7 +154,7 @@ public final class FooBridgePlugin extends JavaPlugin {
 
 `Conduit.runtimeApiVersion()` does not exist on Conduit 0.3.x, so the guard disables the bridge there before it touches a 1.1 type. The [Provider Guide](/docs/provider-guide#requiredapiversion) describes the full packaging and enable rule.
 
-After `unregister` returns, Conduit retires the provider's handle: a consumer that still holds it gets `Rejected(provider_retired)` for a mutation and a failed future for a read, and a call already handed to your bridge completes with your bridge's answer. When a plugin is disabled without unregistering, Conduit removes its providers itself.
+After `unregister` returns, Conduit retires the provider's handle: a consumer that still holds it gets `Rejected(provider_retired)` for a mutation and a failed future for a read, and a call already handed to your bridge completes with your bridge's answer. When a plugin is disabled without unregistering, Conduit removes its providers itself. `register` throws `IllegalStateException` for a plugin that is not enabled, so a bridge registers from `onEnable` only.
 
 <Callout title="Changed in 0.4.0">
 A bridge registers by instance with `register(bridge, this, priority)` and unregisters with `unregister(bridge)`. The typed `register(Economy.class, bridge, this, priority)` is deprecated since 0.4.0.

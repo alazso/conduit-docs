@@ -84,6 +84,7 @@ The `ProviderRegistry` is the heart of `conduit-core`. It is Conduit's own regis
 - Exactly one economy provider is active: the one `economy.provider-override` names when it is registered, else the highest `ServicePriority`, else the earliest registration.
 - `getProvider(X.class)`, for `Economy` or an extension interface, returns the active backend's handle only when that backend implements `X`. It never returns a lower-ranked backend. `getProviders(X.class)` lists every registered backend that implements `X`, and `getProvider(String)` resolves a provider by its id.
 - Every reference the registry returns is a handle bound to one backend. After its provider leaves (unregistered, or its plugin disabled) the handle is retired: mutations answer `Rejected(provider_retired)` and reads fail with `ProviderNotFoundException`. A handle never switches to another backend.
+- When a plugin is disabled, Conduit removes its providers, interceptors, provider subscriptions and caller token. A plugin that is not enabled cannot register any of them: `register`, `subscribeProvider`, `registerCaller` and `registerInterceptor` throw `IllegalStateException`.
 
 See the [Provider Guide](/docs/provider-guide) for the registration contract.
 
@@ -103,7 +104,7 @@ Every `Economy` the registry hands out is a handle that runs Conduit's dispatch 
 
 Steps 2 to 5 are evaluated in that order, the first check that fails decides the answer, and nothing is retried. Bank deposits and withdrawals have no request and run a reduced form of this pipeline (see [`BankingEconomy`](/docs/extension-interfaces#bankingeconomy)).
 
-Normalization turns every way a provider can fail to answer into a result. A provider that throws, completes its future exceptionally, or returns a null future or a null result is answered with `Indeterminate`, which carries the request's operation id when it has one. `ProviderError` therefore always means that nothing changed. `IdempotencyMismatchException` is the exception: it still fails the future. A balance or account read that fails completes exceptionally and never reads as zero.
+Normalization turns every way a provider can fail to answer into a result. A provider that throws, completes its future exceptionally, or returns a null future or a null result is answered with `Indeterminate`, which carries the request's operation id when it has one. `ProviderError` therefore always means that nothing changed. `IdempotencyMismatchException` is the exception: it still fails the future. A balance or account read that fails completes exceptionally and never reads as zero. An account or bank lifecycle call (`createAccount`, `createBank` and the others) whose provider throws, or returns no future, also completes exceptionally instead of with a result.
 
 Providers do not implement any of that; they implement `execute` (or the classic mutation methods) and return accurate results. Consumers get validation, interceptors and events for free.
 

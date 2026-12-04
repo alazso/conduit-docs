@@ -65,7 +65,7 @@ A case that needs something the provider declines, such as a working `deleteAcco
 | Test | What it requires |
 |---|---|
 | `transfer_to_the_same_account_is_refused_and_changes_nothing` | Both `transfer` overloads, called with the same account as source and destination, throw `IllegalArgumentException` or resolve to a non-success result, and the balance is unchanged. |
-| `no_ProviderError_after_an_effect` | A `ProviderError` never follows a change: an answer other than `Success` leaves every balance as it was. |
+| `no_ProviderError_after_an_effect` | A `ProviderError` never follows a change: an answer other than `Success` or `Indeterminate` leaves every balance as it was. |
 | `entries_consistent_with_balances` | The entries a deposit, withdrawal, transfer and `set` return agree with the balances. |
 | `set_yields_ADMIN_SET_entry_when_provider_can_state_before_and_after` | A `set` that returns an entry returns one `ADMIN_SET` entry with the balance before and after. |
 | `exact_amount_stored_exactly` | Amounts are stored exactly, sums of fractions and 16-digit balances included. A provider that refuses a 16-digit balance answers `Rejected` with a code that starts with its id. |
@@ -111,11 +111,11 @@ Its cases check that:
 - the same operation id with the same parameters returns the original result without executing again, with `replayed` set and the recorded values; the same id with `1.00` and `1.000` is a replay, and the reason and the caller are not part of the comparison.
 - the same id with a different account, kind, counterparty, currency or amount fails with `IdempotencyMismatchException` (`same_id_on_a_different_account_is_a_mismatch` among them).
 - `transferIdempotent` does not apply twice on a replay, and refuses a transfer from an account to itself on the first call and on a replay.
-- every mutation `Success` carries a non-null operation id.
+- every mutation `Success` carries a non-null operation id that `findOperation` finds, also when the request had none, and a keyed resubmission under the operation id of an unkeyed `Success` is a replay.
 - a refused submission is not stored: a retry is evaluated again, and the id can be used again with other parameters.
 - concurrent submissions of one id execute once, over 50 rounds of 8 released together by a `CyclicBarrier`, and a conflicting submission in a race fails with `IdempotencyMismatchException`.
 - `findOperation` answers the stored `Success` after a commit, an empty `Optional` when nothing committed under the id, and fails its future on an injected lookup failure.
-- a keyed transfer returns both entries and a keyed `set` its `ADMIN_SET` entry, fresh and from `findOperation`.
+- a keyed transfer returns both entries, a keyed `set` its `ADMIN_SET` entry, and a keyed deposit or withdrawal its one entry with the account, the amount and the default currency, fresh and from `findOperation`.
 - a stored result survives `restartProvider()`.
 - the actor, reason, metadata and currency of a request appear in the history entry.
 
@@ -167,7 +167,7 @@ What `MockEconomy` does:
 
 - Serves every mutation through `execute`. Futures are already complete when returned. Safe for concurrent callers: every operation runs under one monitor.
 - Declares `ECONOMY_OFFLINE_PLAYERS`, `ECONOMY_FRACTIONAL_BALANCES`, `ECONOMY_PREFLIGHT` and `ECONOMY_ATOMIC_TRANSFER` by default.
-- Gives every mutation `Success` an operation id, records an `ADMIN_SET` entry for a `set`, and returns both entries of a transfer. Implements `findOperation`.
+- Gives every mutation `Success` an operation id: the request's, or one it assigns and records like a supplied one, so `findOperation` finds it and a keyed resubmission under it with the same parameters is a replay. Records an `ADMIN_SET` entry for a `set`, and returns both entries of a transfer. Implements `findOperation`.
 - Answers `createAccount` for an existing account with `Rejected` (`mockeconomy:account_exists`) and `deleteAccount` with a balance with `Rejected` (`mockeconomy:balance_not_zero`). Answers `createBank` for an existing bank with `Rejected` (`mockeconomy:bank_exists`), and `deleteBank`, `bankDeposit` and `bankWithdraw` for a bank that does not exist with `Rejected` (`mockeconomy:no_such_bank`). The prefix of each code is the lower-case provider id. A deleted account leaves a tombstone.
 - Writes a non-zero opening balance to history as a `SYSTEM` entry with `conduit.native-type` set to `OPENING` (`MockEconomy.OPENING`).
 - Has test hooks: `failNextTransferBetweenLegs()` makes the next transfer fail between its legs, and `failNextLookup()` makes the next `findOperation` fail.
@@ -191,7 +191,7 @@ void tearDown() {
 }
 ```
 
-`Conduit.init(...)` / `Conduit.shutdown()` are internal lifecycle hooks intended for `conduit-core` and tests. Always `shutdown()` in teardown to avoid leaking global state across tests. `TestPlugins` and `RecordingEventPublisher` are test helpers in the `conduit-core` test source set.
+`Conduit.init(...)` / `Conduit.shutdown()` are internal lifecycle hooks intended for `conduit-core` and tests. Always `shutdown()` in teardown to avoid leaking global state across tests. `TestPlugins` and `RecordingEventPublisher` are test helpers in the `conduit-core` test source set. The registry accepts `register`, `subscribeProvider`, `registerCaller` and `registerInterceptor` only for a plugin whose `isEnabled()` answers `true`: `TestPlugins.named` returns such a stub, and `TestPlugins.disabled` one that answers `false`.
 
 > Dependency note: do not make `conduit-api`'s own test source depend on `conduit-test-fixtures`. The fixtures depend on `conduit-api`, so that would create a circular project dependency. Pure API-level tests (model, results, currency formatting) live in `conduit-api`; anything needing a registry + mock economy lives in `conduit-core`.
 
