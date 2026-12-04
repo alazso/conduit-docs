@@ -5,7 +5,7 @@ import type { Node, Parent, Literal } from 'unist';
 // Version shown in dependency snippets and release file names. The
 // CONDUIT_VERSION environment variable overrides it. .github/workflows/deploy.yml
 // sets that variable from the latest GitHub release of alazso/Conduit.
-const CONDUIT_VERSION = process.env.CONDUIT_VERSION || '0.3.5';
+const CONDUIT_VERSION = process.env.CONDUIT_VERSION || '0.4.0';
 
 // Replaces the CONDUIT_VERSION token in every node that has a string value
 // (text, inline code, code blocks), in table cells too. Runs before syntax
