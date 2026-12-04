@@ -194,7 +194,7 @@ public final class RewardPlugin extends JavaPlugin {
 
 ### Keyed calls and idempotency
 
-- A request with an operation id (`idempotencyKey(...)` on the builder, or a `*Idempotent` method) to a provider that is not a `TransactionalEconomy` answers `Unsupported("idempotency")` without calling the provider. In 0.3.x the builder threw `IllegalStateException` and the keyed methods threw `UnsupportedOperationException`.
+- A keyed request (`idempotencyKey(...)` on the builder) to a provider that is not a `TransactionalEconomy`, or any keyed request, the `*Idempotent` methods included, to a `TransactionalEconomy` that does not implement `execute` itself (such as a provider compiled against 0.3.x), answers `Unsupported("idempotency")` without calling the provider. In 0.3.x the builder threw `IllegalStateException` and the keyed methods threw `UnsupportedOperationException`.
 - Keyed calls run through the same pipeline as every other mutation: both legs of a transfer are intercepted, and a fresh `Success` publishes one event per entry. A replay publishes nothing.
 - An operation id is unique per provider, not per account. The same id with a different kind, account, counterparty, currency or amount fails the future with `IdempotencyMismatchException`.
 - When an interceptor vetoes a keyed request, Conduit asks the provider's `findOperation` before it answers. A committed operation with the same parameters comes back as a replay, one with different parameters fails with `IdempotencyMismatchException`, no committed operation answers `Rejected(interceptor_veto)`, and a failed lookup answers `Indeterminate`.
