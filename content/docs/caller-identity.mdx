@@ -3,7 +3,7 @@ title: "Caller Identity"
 description: "Attribute operations to the calling plugin with CallerToken."
 ---
 
-Conduit attributes each economy operation to the plugin that binds a `CallerToken` around the call. The dispatch layer reads the bound token when you call an economy method and hands it to interceptors (`InterceptContext.caller()`) and to the transaction event (`EconomyTransactionEvent.getCaller()`). Instead of passing a `String pluginName` parameter with each economy call, you bind a token once around the call site.
+Conduit attributes each economy operation to the plugin that binds a `CallerToken` around the call. Every money mutation other than a bank deposit or withdrawal becomes a `MutationRequest` whose `caller()` is the token bound when the call was made: the provider reads it there, an interceptor sees it as `InterceptContext.caller()`, and the transaction event carries it as `EconomyTransactionEvent.getCaller()`. A bank deposit or withdrawal has no request, but its interceptor context and events carry the token the same way. Instead of passing a `String pluginName` parameter with each economy call, you bind a token once around the call site.
 
 <Callout type="warn" title="Attribution, not authentication">
 A `CallerToken` is cooperative attribution. It is not proof of which plugin made a call. `registerCaller` accepts any `Plugin` object, so a plugin can register another plugin's object, and `CallerToken.create(plugin, name)` is public (marked `@ApiStatus.Internal`), so a plugin can mint a token under any name. A plugin that binds nothing shows up as `CallerToken.ANONYMOUS`. Treat the name as a label that well-behaved plugins set, and never base a security or permission decision on it.
@@ -23,7 +23,7 @@ Each plugin obtains a token **once**, at startup, tied to its `Plugin` object:
 CallerToken token = Conduit.getRegistry().registerCaller(this); // this = your Plugin
 ```
 
-`registerCaller` is idempotent: calling it again with the same `Plugin` object returns the same token.
+`registerCaller` is idempotent: calling it again with the same `Plugin` object returns the same token. When a plugin is disabled, Conduit removes its caller token, so `registerCaller` returns a new token once the plugin is enabled again.
 
 ## Binding a token at the call site
 
@@ -48,7 +48,7 @@ CallerToken who = CallerToken.current();  // ANONYMOUS if unbound
 
 ## How binding works
 
-`CallerToken` is built on Java 25 `ScopedValue`. A token is bound only on the thread that runs `runWith` or `callWith`, and only until that call returns. The dispatch layer reads the token synchronously, at the moment you call the economy method, so the interceptors and the transaction event of that operation carry your token even though the provider finishes the work on another thread.
+`CallerToken` is built on Java 25 `ScopedValue`. A token is bound only on the thread that runs `runWith` or `callWith`, and only until that call returns. The dispatch layer reads the token synchronously, at the moment you call the economy method, and stores it in the request as `MutationRequest.caller()`, so the provider, the interceptors and the transaction event of that operation carry your token even though the provider finishes the work on another thread. `TransactionBuilder.execute()` and the `*Idempotent` default methods also take it from `CallerToken.current()` when they build the request, and so do the classic mutation methods of `AbstractEconomyProvider` when they are called on a provider directly.
 
 Code that runs later or on another thread is outside the binding and sees `CallerToken.ANONYMOUS`. Conduit has no scope-aware executor of its own, so this includes:
 

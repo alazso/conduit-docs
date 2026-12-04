@@ -12,6 +12,8 @@ Vault's most glaring omission was that nothing could react to money moving. Cond
 
 `EconomyTransactionEvent` and `EconomyAccountEvent` are **asynchronous** Bukkit events (`isAsynchronous()` returns `true`). Conduit publishes each one on Paper's async scheduler **after** the provider's `CompletableFuture` completes with a success, so a handler runs on an async worker thread, never on the main thread. By the time a handler runs, the provider has reported the change as done.
 
+Events are observations delivered at most once, not an audit log: the provider's own history is the record. Conduit hands an event to the scheduler from the completion of the mutation's future, on the thread the provider completes it on. An event that fails to publish is logged, and the caller's future still completes with the provider's result.
+
 - **No ordering guarantee.** Each event is handed to the async scheduler on its own, so two events can reach handlers in a different order from the operations that caused them. The two events of one transfer can also arrive in either order.
 - **No Bukkit API calls on the handler thread.** Before you send a message, touch a world, an entity or an inventory, schedule that work onto the main thread (or the region or entity thread).
 - **Thread-safe handlers.** Several handlers can run at the same time on different async threads.
@@ -23,20 +25,28 @@ Vault's most glaring omission was that nothing could react to money moving. Cond
 public void onTransaction(EconomyTransactionEvent event) {
     Transaction txn = event.getTransaction();  // full immutable record
     CallerToken caller = event.getCaller();    // the token bound when the call was made
+    UUID operationId = event.getOperationId(); // same on both events of a transfer, null when the provider has none
     // analytics, audit logging, quest progress, achievements, Discord feed...
 }
 ```
 
-`Transaction` carries everything: `id`, `type`, `actor`, `target`, `currency`, `amount`, `balanceBefore`, `balanceAfter`, `reason`, `metadata`, `timestamp`. The `metadata` map is economy-scoped audit tags (for example `shop_id`, `item_id`) that consumers can attach via the `TransactionBuilder`.
+`Transaction` carries everything: `id`, `type`, `actor`, `target`, `currency`, `amount`, `balanceBefore`, `balanceAfter`, `reason`, `metadata`, `timestamp`. The event's `Transaction` is the entry the provider returned. Conduit copies the request's metadata (for example `shop_id`, `item_id` attached with `TransactionBuilder.metadata`) onto it only when the entry has no metadata of its own, and the request's reason only when the entry has no reason. Ids, amounts and balances are always the provider's. A provider names its own entry types, such as an exchange or an opening balance, under the reserved metadata key `conduit.native-type` (`Transaction.NATIVE_TYPE_KEY`).
+
+<Callout title="Changed in 0.4.0">
+The request's metadata no longer overrides the provider's. In 0.3.x it was merged into every published entry and replaced the provider's own keys.
+</Callout>
 
 Which operations publish it:
 
-- `deposit` and `withdraw` (including their `MultiCurrencyEconomy` overloads), `bankDeposit` and `bankWithdraw`: one event on success.
-- `transfer` (including the `MultiCurrencyEconomy` overload): two events on success, `TRANSFER_OUT` for the source and `TRANSFER_IN` for the recipient. The recipient's `balanceAfter` comes from a balance read made after the transfer; if that read fails, only the `TRANSFER_OUT` event fires.
-- `set`: one event only when the provider's `Success` carries a `Transaction`. When it carries `null`, no event fires.
-- `depositIdempotent`, `withdrawIdempotent` and `transferIdempotent`: no event. Read their results through `getTransactionHistory`.
+- Conduit publishes one `EconomyTransactionEvent` per entry of a fresh `Success`, on every route: the classic methods, the `MultiCurrencyEconomy` overloads, the keyed `*Idempotent` methods, the builder, the `Conduit` one-liners, `execute`, `bankDeposit` and `bankWithdraw`.
+- A replay (`Success.replayed()` true) publishes nothing, and neither does any other result.
+- Conduit never builds an entry. A provider that returns `Success` without an entry produces no event, and a `TRANSFER_IN` event appears only when the provider returns that entry.
+- A `set` publishes the `ADMIN_SET` entry the provider returns.
+- Both first-party bridges return their entries. The PlayerPoints bridge leaves out the `TRANSFER_IN` entry when it cannot state the recipient's balance, so no `TRANSFER_IN` event fires for that transfer.
 
-When the provider's `Success` carries no `Transaction`, Conduit builds one from the result, with `actor` set to `null`.
+<Callout title="Changed in 0.4.0">
+Keyed calls publish events, and Conduit no longer builds entries. In 0.3.x the `*Idempotent` methods published nothing, and Conduit built an entry for a deposit, a withdrawal, the source side of a transfer, and a bank deposit or withdrawal when the provider returned none.
+</Callout>
 
 ### `EconomyAccountEvent`
 
@@ -48,17 +58,17 @@ public void onAccount(EconomyAccountEvent event) {
 }
 ```
 
-- `CREATED` fires when `createAccount` resolves to a success result and a `hasAccount` read made just before it answered `false`. A `createAccount` on an existing account fires nothing. The read and the create are separate provider calls, so two concurrent `createAccount` calls for the same new UUID can each fire `CREATED`, and a `createAccount` that races a `deleteAccount` can recreate the account without one.
-- An account that a provider creates by itself, for example on a first deposit, fires no `CREATED` and no other account event.
+- `CREATED` fires exactly when `createAccount` answers `Success` from a provider whose `requiredApiVersion()` is `"1.1"` or later. Such a provider answers `Success` only when the call created the record, and `Rejected` for an account that already has one. Conduit does not call `hasAccount` first. A provider that declares `"1.0"` publishes no `CREATED`, because under contract 1.0 its `Success` does not say whether it created the record.
+- An account that a provider creates by itself, on a first credit or a first `set`, fires no `CREATED` and no other account event.
 - `DELETED` fires when `deleteAccount` resolves to a success result.
 - `RENAMED` fires when `renameAccount` resolves to a success result.
 
-The EssentialsX and PlayerPoints bridges answer `ProviderError` to `deleteAccount` and `renameAccount` for an existing account, so `DELETED` and `RENAMED` do not fire with them. Their `createAccount` succeeds only for an account that already exists (EssentialsX creates accounts on first join, PlayerPoints has one for every UUID), so `CREATED` does not fire either.
+Both first-party bridges answer `createAccount`, `deleteAccount` and `renameAccount` with `Unsupported` without calling EssentialsX or PlayerPoints, so no account event fires with them.
 
 ### Provider lifecycle events
 
-- `ProviderRegisterEvent` / `ProviderUnregisterEvent`: a provider was added or removed.
-- `ActiveProviderChangeEvent`: the active provider for a given service key changed to another provider (a provider that wins selection was registered, or the active one was unregistered and another took its place). Unregistering the last provider fires none. Listen with the base type you care about to answer "is the active `Economy` still my backend?"
+- `ProviderRegisterEvent` / `ProviderUnregisterEvent`: a provider was added or removed. They carry the raw provider instance, not a handle, and report an economy provider under the service type `Economy`. `ProviderUnregisterEvent` also fires when Conduit removes the providers of a disabled plugin.
+- `ActiveProviderChangeEvent`: fires for `Economy` only, once per change of the active backend: a provider that wins selection registers, the active one leaves (unregistered, or its plugin disabled), the provider override changes, or the last provider leaves. Its providers are handles. `getNewProvider()` is `null` when no provider is left, and `getPreviousProvider()` is retired when its provider has left. Other service types get no change event. To keep a stored handle current, use `Conduit.subscribeProvider` (see [Core Concepts](/docs/core-concepts#the-static-entry-point)).
 
 These three are synchronous events. Conduit publishes them on the global region scheduler, so on Paper their handlers run on the main thread on a later tick, not inside the `register` or `unregister` call.
 
@@ -68,7 +78,7 @@ Conduit publishes an economy event only after the provider has finished the oper
 
 ## Interceptors (pre-authorization, synchronous, vetoing)
 
-`EconomyTransactionInterceptor` is a synchronous hook that runs **before** the async operation starts. Amount validation and the self-transfer check run before it, so an interceptor never sees an invalid amount or a transfer from an account to itself. Return `false` to abort: no money moves and no `EconomyTransactionEvent` fires (the dispatch layer produces an `EconomyResult.Rejected` instead).
+`EconomyTransactionInterceptor` is a synchronous hook that runs **before** the provider is called. Amount validation and the self-transfer check run before it, so an interceptor never sees an invalid amount or a transfer from an account to itself. Return `false` to abort: no money moves, no `EconomyTransactionEvent` fires, the provider is not called, and the caller gets `EconomyResult.Rejected` with code `interceptor_veto` (`Rejected.INTERCEPTOR_VETO`). A vetoed keyed request is the one exception, [described below](#keyed-requests).
 
 ```java
 @FunctionalInterface
@@ -76,13 +86,16 @@ public interface EconomyTransactionInterceptor {
     boolean intercept(InterceptContext context);   // true allows, false vetoes
 
     record InterceptContext(UUID target, BigDecimal amount, TransactionType type,
-                            Currency currency, CallerToken caller) {}
+                            Currency currency, CallerToken caller,
+                            @Nullable MutationRequest request) {}
 }
 ```
 
-Interceptors run for `deposit`, `withdraw`, `set`, `transfer`, the `MultiCurrencyEconomy` overloads, the three `*Idempotent` methods, `bankDeposit` and `bankWithdraw`. They do not run for account or bank lifecycle calls (`createAccount`, `createBank`, ...). A `transfer` runs the pass twice, once for the source (`TRANSFER_OUT`) and once for the recipient (`TRANSFER_IN`), and either one can veto it. `transferIdempotent` runs it once, for the source.
+`request` is the whole `MutationRequest`, with the counterparty, actor, metadata and operation id. It is `null` only for a bank mutation, which has no request. Only Conduit constructs the context.
 
-Interceptors run in descending `ServicePriority` order, in registration order within one priority, and the first `false` stops the pass. An exception thrown by an interceptor is not caught: it reaches the caller of the economy method.
+Interceptors run for every money mutation on a handle, whatever route built it, once per affected account: `DEPOSIT`, `WITHDRAWAL`, `ADMIN_SET` for a `set`, and for a transfer, keyed or not, `TRANSFER_OUT` on the source and `TRANSFER_IN` on the recipient; either one can veto it. `bankDeposit` and `bankWithdraw` run them once, with type `BANK_DEPOSIT` or `BANK_WITHDRAWAL` and a `null` request. Interceptors do not run for reads, `findOperation`, or account and bank lifecycle calls (`createAccount`, `createBank`, ...). They run on every submission, a resubmission of a committed operation id included.
+
+Interceptors run in descending `ServicePriority` order, in registration order within one priority, and the first veto stops the pass. An interceptor that throws vetoes the operation exactly as `false` does: Conduit logs `Economy interceptor registered by <plugin> threw during pre-authorisation of <type> for <target>; the operation is vetoed` with the exception, the provider is not called, and the caller gets `Rejected(interceptor_veto)`. A `VirtualMachineError` still propagates.
 
 Register and unregister via the registry:
 
@@ -92,18 +105,35 @@ registry.registerInterceptor(myInterceptor, this, ServicePriority.High);
 registry.unregisterInterceptor(myInterceptor);
 ```
 
+When a plugin is disabled, Conduit removes its interceptors.
+
+### Keyed requests
+
+When an interceptor vetoes a request that carries an operation id, on a `TransactionalEconomy`, Conduit calls `findOperation` with that id before it answers, and the provider is not asked to execute:
+
+- a committed operation with the same kind, account, counterparty, currency and amount: its stored `Success`, as a replay with no event;
+- a committed operation with different values: the future fails with `IdempotencyMismatchException`;
+- nothing committed: `Rejected(interceptor_veto)`;
+- a lookup that fails, or a stored result whose parameters cannot be read: `Indeterminate`, carrying the operation id.
+
+A veto therefore never reports "no effect" for money that was committed. See [Extension Interfaces](/docs/extension-interfaces#interceptor-vetoes-on-keyed-requests).
+
 ### Threading contract
 
-An interceptor runs on the thread that called the economy method, before that method returns. On Paper that is the main thread for a call made from a command or a synchronous event handler, and an async thread for a call made from async code. On Folia it would be the caller's region thread, but Conduit has not been tested on Folia (see [Folia](/docs/installation#folia)). Implementations must be **thread-safe** and **must not block**. Do quick, in-memory policy checks here, not IO.
+An interceptor runs on the thread that called the economy method, before that method returns. On Paper that is the main thread for a call made from a command or a synchronous event handler, and an async thread for a call made from async code. On Folia it would be the caller's region thread, but Conduit has not been tested on Folia (see [Folia](/docs/installation#folia)). Implementations must be **thread-safe** and **must not block**. Do quick, in-memory policy checks here, not IO. After the interceptors allow it, the provider's `execute` (or its `bankDeposit` or `bankWithdraw`) is called on the same thread.
 
 ### What interceptors are for
 
 - Anti-cheat: reject economically impossible gains.
 - Spending limits, cooldowns, parental controls, gambling self-exclusion.
-- Account freezes and moderation holds.
+- Account freezes and moderation holds, for changes made through Conduit (see [What Conduit sees](#what-conduit-sees)).
 - Regional or permission gating.
 
 If you catch yourself wanting to do a database lookup inside an interceptor, restructure: keep an in-memory view that you update from events, and consult that view synchronously.
+
+### What Conduit sees
+
+Conduit sees only the mutations that enter through a handle. EssentialsX `/eco`, the PlayerPoints commands, and a provider's own exchange, import or opening balance run no interceptor and fire no Conduit event. A plugin that freezes a player through an interceptor does not stop those changes. Interceptors are cooperative policy, not a security boundary.
 
 ## Choosing between them
 
