@@ -7,29 +7,38 @@ Conduit ships a `conduit-test-fixtures` module so provider and bridge authors ca
 
 ## Adding the dependency
 
-`so.alaz.conduit:conduit-test-fixtures` is published to `https://repo.alaz.so/releases` from 0.3.5 on, with the same version as `conduit-api`.
+`so.alaz.conduit:conduit-test-fixtures` is published to `https://repo.alaz.so/releases` from 0.3.5 on, with the same version as `conduit-api`. Run the suites at the same version as the `conduit-api` you build against: 0.4.0 or later for contract 1.1.
 
 ```kotlin
 repositories {
+    maven("https://repo.papermc.io/repository/maven-public/")
     maven("https://repo.alaz.so/releases")
 }
 
 dependencies {
+    compileOnly("io.papermc.paper:paper-api:<paper>")
+    compileOnly("so.alaz.conduit:conduit-api:CONDUIT_VERSION")
+
+    testImplementation("so.alaz.conduit:conduit-api:CONDUIT_VERSION")
     testImplementation("so.alaz.conduit:conduit-test-fixtures:CONDUIT_VERSION")
+    // AbstractTransactionalEconomyConformanceTest needs paper-api on the test runtime classpath.
+    testImplementation("io.papermc.paper:paper-api:<paper>")
 }
 ```
 
-It brings `conduit-api`, JUnit 5 (`junit-jupiter`) and AssertJ (`assertj-core`) in transitively.
+`conduit-test-fixtures` brings `conduit-api`, JUnit 5 (`junit-jupiter`) and AssertJ (`assertj-core`) in transitively. It does not bring `paper-api`.
 
 ## What is in `conduit-test-fixtures`
 
 | Class (package `so.alaz.conduit.testing`) | Purpose |
 |---|---|
-| `MockEconomy` | A full in-memory economy implementing `BankingEconomy`, `MultiCurrencyEconomy`, and `TransactionalEconomy`. Operations complete synchronously. Safe for concurrent callers: every operation runs under one monitor. |
-| `AbstractEconomyConformanceTest` | Base test enforcing core `Economy` domain behavior, including self-transfer, concurrency and a reference-model run. |
+| `MockEconomy` | A full in-memory economy that extends `AbstractEconomyProvider` and implements `BankingEconomy`, `MultiCurrencyEconomy` and `TransactionalEconomy`. See [MockEconomy](#using-mockeconomy-in-your-consumer-tests). |
+| `AbstractEconomyConformanceTest` | Base test enforcing core `Economy` domain behavior, including entries, exact amounts, account lifecycle, self-transfer, concurrency and a reference-model run. |
 | `AbstractBankingEconomyConformanceTest` | Banking contract. |
 | `AbstractMultiCurrencyEconomyConformanceTest` | Multi-currency contract. |
-| `AbstractTransactionalEconomyConformanceTest` | History + idempotency contract. |
+| `AbstractTransactionalEconomyConformanceTest` | History and idempotency contract, including `findOperation`. |
+| `AbstractAtomicTransferConformanceTest` | Atomic transfer contract, for providers that declare `ECONOMY_ATOMIC_TRANSFER`. The provider's test supplies `failNextTransferBetweenLegs()`; `prepareAccount` is optional. |
+| `IdempotencyStore` | An in-memory record of keyed results for test providers: `execute(operationId, fingerprint, operation)`, `find(UUID)`, `fingerprint(Object...)` and `size()`. It is a test helper, not a durable store for a production provider. |
 
 The framework is JUnit 5 with AssertJ.
 
@@ -46,18 +55,41 @@ class MyEconomyConformanceTest extends AbstractEconomyConformanceTest {
 }
 ```
 
-The base class calls `createEconomy()` before every test and runs a battery of tests: deposits, withdrawals, transfers, balance queries, account lifecycle, and the correct `EconomyResult` cases (for example `InsufficientFunds` on overdraft). It also runs these cases:
+The base class calls `createEconomy()` before every test and runs a battery of tests: deposits, withdrawals, transfers, balance queries, account lifecycle, and the correct `EconomyResult` cases (for example `InsufficientFunds` on overdraft). Two hooks adapt it to your provider:
+
+- `prepareAccount(Economy, UUID)` makes an account exist before a case uses it. The default calls `createAccount` and accepts `Success` or `Unsupported`. Override it when accounts appear another way, for example on a player's first join.
+- `openingBalance()` states the balance of a new account; the default is zero. `fresh_account_has_zero_balance` compares with it.
+
+`AbstractMultiCurrencyEconomyConformanceTest` has the hook `openingBalance(Currency)`: the balance of a new account in each currency, zero by default. Override it when a new account starts with a balance in one or more currencies.
+
+A case that needs something the provider declines, such as a working `deleteAccount`, is skipped through a JUnit assumption. The suite also runs these cases:
 
 | Test | What it requires |
 |---|---|
 | `transfer_to_the_same_account_is_refused_and_changes_nothing` | Both `transfer` overloads, called with the same account as source and destination, throw `IllegalArgumentException` or resolve to a non-success result, and the balance is unchanged. |
+| `no_ProviderError_after_an_effect` | A `ProviderError` never follows a change: an answer other than `Success` or `Indeterminate` leaves every balance as it was. |
+| `entries_consistent_with_balances` | The entries a deposit, withdrawal, transfer and `set` return agree with the balances. |
+| `set_yields_ADMIN_SET_entry_when_provider_can_state_before_and_after` | A `set` that returns an entry returns one `ADMIN_SET` entry with the balance before and after. |
+| `exact_amount_stored_exactly` | Amounts are stored exactly, sums of fractions and 16-digit balances included. A provider that refuses a 16-digit balance answers `Rejected` with a code that starts with its id. |
+| `lifecycle_decline_is_Unsupported_or_has_an_observable_effect` | `createAccount` answers `Success` only for an account without a record. On a provider that declares `"1.1"`, it answers `Success` or `Unsupported` for a new account, and `Unsupported` or `Rejected` with `<provider id>:account_exists` for an existing one. `renameAccount` and `deleteAccount` for an account with no record do not answer `Success`. |
+| `lifecycle_Success_has_the_fixed_shape` | A lifecycle `Success` has the account, the default currency and its balance, no transaction, no entries and `replayed` false. |
+| `no_record_reads_zero`, `debit_from_no_record_is_AccountNotFound` | An account with no record reads zero and refuses a debit with `AccountNotFound`. |
+| `set_on_no_record_creates_it_on_a_first_credit_provider` | On a provider that creates an account on its first credit, a `set` creates it too. |
+| `delete_with_a_balance_is_Rejected_with_a_provider_code` | `deleteAccount` with a balance answers `Rejected` with a code that starts with the provider id. |
+| `re_creation_after_delete_does_not_grant_opening_again` | An account re-created by `createAccount`, a first credit or a first `set` does not receive the opening balance again. |
+| `after_delete_hasAccount_is_false_and_account_in_none_of_the_three_sets` | A deleted account answers `hasAccount` false and is in none of the three `accountsWith*` sets. |
+| `each_accountsWith_query_completes_normally_with_a_set` | Each `accountsWith*` query answers a set. |
 | `concurrent_withdrawals_never_overdraw` | 8 threads each try 7 withdrawals of 10.00 from an account holding 100.00. Exactly 10 succeed and the balance ends at 0.00. |
 | `concurrent_opposite_transfers_conserve_supply` | 8 threads run 200 transfers each between two accounts holding 10000.00, half of them 3.00 one way and half 2.00 the other. Every transfer succeeds and the balances end at 9200.00 and 10800.00. |
 | `random_operation_sequence_matches_reference_model` | 3000 seeded random deposits, withdrawals, transfers, `set` calls and self-transfers over 6 accounts, with whole-number amounts. After every step each balance equals a reference model, and a withdrawal or transfer larger than the balance resolves to `InsufficientFunds`. |
 
 The concurrency cases call the provider from several threads at once, so a provider must be safe for concurrent callers to pass. The model run expects every deposit of 1 to 50 and every `set` of 0 to 499 to succeed.
 
-`AbstractMultiCurrencyEconomyConformanceTest` has the same self-transfer case for `transfer(from, to, amount, currency)`. `AbstractTransactionalEconomyConformanceTest` requires `transferIdempotent` from an account to itself to be refused on the first call and on a replay of the same `operationId`.
+<Callout title="Changed in 0.4.0">
+`deleteAccount_removes_the_account` is `deleteAccount_at_zero_removes_the_account_or_is_Unsupported`, and `renameAccount_succeeds` is `renameAccount_of_a_record_succeeds_or_is_Unsupported`. In the transactional suite, `same_operationId_on_different_accounts_executes_independently` is `same_id_on_a_different_account_is_a_mismatch`.
+</Callout>
+
+`AbstractMultiCurrencyEconomyConformanceTest` has the same self-transfer case for `transfer(from, to, amount, currency)`. In `AbstractBankingEconomyConformanceTest`, `deleting_a_nonexistent_bank_does_not_throw` requires `Rejected` with a code that starts with the provider id.
 
 If your provider also implements banking, multi-currency, or transactional behavior, extend those base classes too:
 
@@ -69,11 +101,44 @@ class MyEconomyBankingConformanceTest extends AbstractBankingEconomyConformanceT
 
 Green conformance is the quality bar for shipping a provider or bridge.
 
+### The transactional suite
+
+`AbstractTransactionalEconomyConformanceTest` checks the idempotency contract and transaction history. It needs `paper-api` on the test runtime classpath. Supply `createTransactionalEconomy()`, and optionally two hooks:
+
+- `restartProvider()` closes the provider and opens it again over the same storage, as a server restart does, and returns the reopened provider. The default returns `null`, and the restart case is skipped.
+- `failNextLookup()` makes the next `findOperation` fail and returns `true`. The default returns `false`, and the case that needs it is skipped.
+
+Its cases check that:
+
+- the same operation id with the same parameters returns the original result without executing again, with `replayed` set and the recorded values; the same id with `1.00` and `1.000` is a replay, and the reason and the caller are not part of the comparison.
+- the same id with a different account, kind, counterparty, currency or amount fails with `IdempotencyMismatchException` (`same_id_on_a_different_account_is_a_mismatch` among them).
+- `transferIdempotent` does not apply twice on a replay, and refuses a transfer from an account to itself on the first call and on a replay.
+- every mutation `Success` carries a non-null operation id that `findOperation` finds, also when the request had none, and a keyed resubmission under the operation id of an unkeyed `Success` is a replay.
+- a refused submission is not stored: a retry is evaluated again, and the id can be used again with other parameters.
+- concurrent submissions of one id execute once, over 50 rounds of 8 released together by a `CyclicBarrier`, and a conflicting submission in a race fails with `IdempotencyMismatchException`.
+- `findOperation` answers the stored `Success` after a commit, an empty `Optional` when nothing committed under the id, and fails its future on an injected lookup failure.
+- a keyed transfer returns both entries, a keyed `set` its `ADMIN_SET` entry, and a keyed deposit or withdrawal its one entry with the account, the amount and the default currency, fresh and from `findOperation`.
+- a stored result survives `restartProvider()`.
+- the actor, reason, metadata and currency of a request appear in the history entry.
+
+### The atomic transfer suite
+
+`AbstractAtomicTransferConformanceTest` is for a provider that declares `ECONOMY_ATOMIC_TRANSFER`. Supply `createEconomy()` and `failNextTransferBetweenLegs()`, which makes the next transfer fail after its debit leg and before its credit leg commits; override `prepareAccount` as in the base suite. Its cases:
+
+| Test | What it requires |
+|---|---|
+| `declares_the_atomic_flag` | The provider declares `ECONOMY_ATOMIC_TRANSFER`. |
+| `injected_failure_between_legs_leaves_both_balances_unchanged` | A transfer that fails between its legs answers a non-success and leaves both balances (and, on a `TransactionalEconomy`, both histories) unchanged; the next transfer succeeds. |
+| `entries_are_exactly_out_and_in_of_one_commit_with_consistent_balances` | A transfer `Success` carries exactly the `TRANSFER_OUT` and `TRANSFER_IN` entries, with balances that match the accounts. |
+| `entries_share_Success_operationId` | On a `TransactionalEconomy`, a keyed transfer carries the operation id and both entries, and `findOperation` returns the same entries. |
+
+A provider without the flag fails `declares_the_atomic_flag`: running this suite against it is a setup error, not a case to skip.
+
 ### What conformance does and does not check
 
-It checks **provider domain behavior**: that your storage and balance logic are correct and that you return the right result cases. It does **not** check amount validation, event firing, or interceptors, because those belong to the dispatch layer that `conduit-core` wraps around your provider, not to the provider itself. Do not add amount re-validation to pass tests; the suite does not expect it.
+It checks **provider domain behavior**: that your storage and balance logic are correct, that you return the right result cases, and that the entries you return agree with the balances. It does **not** check amount validation, event firing, or interceptors, because those belong to the dispatch layer that `conduit-core` wraps around your provider, not to the provider itself. The suites call your provider directly. Do not add amount re-validation to pass tests; the suite does not expect it.
 
-Self-transfer is the exception: the dispatch layer refuses it with `IllegalArgumentException`, and the suite also requires the provider itself to refuse it, because the suite calls the provider directly. `MockEconomy` throws `IllegalArgumentException` for it.
+Self-transfer is the exception: through Conduit, `MutationRequest` refuses it with `IllegalArgumentException`, and the suite also requires the provider itself to refuse it, because the suite calls the provider directly. `MockEconomy` throws `IllegalArgumentException` for it.
 
 ## Using `MockEconomy` in your consumer tests
 
@@ -91,7 +156,23 @@ assertThat(economy.getBalance(playerUuid).join().amount())
     .isEqualByComparingTo("400.00");
 ```
 
-Builder options: `name(...)`, `withCurrency(id, symbol, decimalPlaces)` or `withCurrency(Currency)`, `withAccount(uuid, amount)`, `withCapabilities(Set<Capability>)`. By default it advertises all capabilities; restrict them to test your graceful-degradation paths.
+Builder options:
+
+- `name(String)`: the provider id, `MockEconomy` by default.
+- `withCurrency(String id, String symbol, int decimalPlaces)` or `withCurrency(Currency)`: the first currency added is the default, unless a later `withCurrency(Currency)` passes a currency whose `isDefault()` is true, which then becomes the default.
+- `withAccount(UUID, BigDecimal)`: an account with a starting balance.
+- `openingBalance(BigDecimal)`: the balance of an account the economy creates; zero by default, and a negative value throws `IllegalArgumentException`.
+- `withCapabilities(Set<Capability>)`: replaces the default capabilities. Restrict them to test your graceful-degradation paths.
+- `build()`: adds the currency `coins` (`$`, 2 decimal places) when none was added.
+
+What `MockEconomy` does:
+
+- Serves every mutation through `execute`. Futures are already complete when returned. Safe for concurrent callers: every operation runs under one monitor.
+- Declares `ECONOMY_OFFLINE_PLAYERS`, `ECONOMY_FRACTIONAL_BALANCES`, `ECONOMY_PREFLIGHT` and `ECONOMY_ATOMIC_TRANSFER` by default.
+- Gives every mutation `Success` an operation id: the request's, or one it assigns and records like a supplied one, so `findOperation` finds it and a keyed resubmission under it with the same parameters is a replay. Records an `ADMIN_SET` entry for a `set`, and returns both entries of a transfer. Implements `findOperation`.
+- Answers `createAccount` for an existing account with `Rejected` (`mockeconomy:account_exists`) and `deleteAccount` with a balance with `Rejected` (`mockeconomy:balance_not_zero`). Answers `createBank` for an existing bank with `Rejected` (`mockeconomy:bank_exists`), and `deleteBank`, `bankDeposit` and `bankWithdraw` for a bank that does not exist with `Rejected` (`mockeconomy:no_such_bank`). The prefix of each code is the lower-case provider id. A deleted account leaves a tombstone.
+- Writes a non-zero opening balance to history as a `SYSTEM` entry with `conduit.native-type` set to `OPENING` (`MockEconomy.OPENING`).
+- Has test hooks: `failNextTransferBetweenLegs()` makes the next transfer fail between its legs, and `failNextLookup()` makes the next `findOperation` fail.
 
 ## Testing through the static facade
 
@@ -102,7 +183,7 @@ If your code calls `Conduit.getEconomy()` / `Conduit.whenProviderAvailable(...)`
 void setUp() {
     registry = new ProviderRegistryImpl(new RecordingEventPublisher(), new InterceptorBus());
     Conduit.init(registry);
-    registry.register(Economy.class, MockEconomy.builder().withCurrency("coins","$",2).build(),
+    registry.register(MockEconomy.builder().withCurrency("coins","$",2).build(),
         TestPlugins.named("Test"), ServicePriority.Normal);
 }
 
@@ -112,7 +193,7 @@ void tearDown() {
 }
 ```
 
-`Conduit.init(...)` / `Conduit.shutdown()` are internal lifecycle hooks intended for `conduit-core` and tests. Always `shutdown()` in teardown to avoid leaking global state across tests.
+`Conduit.init(...)` / `Conduit.shutdown()` are internal lifecycle hooks intended for `conduit-core` and tests. Always `shutdown()` in teardown to avoid leaking global state across tests. `TestPlugins` and `RecordingEventPublisher` are test helpers in the `conduit-core` test source set. The registry accepts `register`, `subscribeProvider`, `registerCaller` and `registerInterceptor` only for a plugin whose `isEnabled()` answers `true`: `TestPlugins.named` returns such a stub, and `TestPlugins.disabled` one that answers `false`.
 
 > Dependency note: do not make `conduit-api`'s own test source depend on `conduit-test-fixtures`. The fixtures depend on `conduit-api`, so that would create a circular project dependency. Pure API-level tests (model, results, currency formatting) live in `conduit-api`; anything needing a registry + mock economy lives in `conduit-core`.
 
@@ -130,3 +211,5 @@ For real async providers in integration tests, prefer awaiting with a timeout to
 ## Coverage
 
 The `conduit-core` module enforces a JaCoCo instruction-coverage gate; runtime-only classes that need a live server (the plugin entry point, schedulers, the metrics and command surfaces) are excluded from the gate. `conduit-api` has no gate of its own. Keep new domain logic covered; do not chase coverage on classes that require a live server.
+
+`check` also runs two build checks. `verifyNoBundledConduitApi` runs for every bridge and example and fails when the plugin jar holds an entry under `so/alaz/conduit/api/` or `so/alaz/conduit/testing/`, or when the runtime classpath holds `conduit-api` or `conduit-test-fixtures`. `verifyDependencyBoundaries` runs for every module and fails when `conduit-api` or `conduit-test-fixtures` resolves or names a Taffy module or `conduit-core`, when a runtime classpath holds a Taffy module, or when any classpath holds Vault.

@@ -16,6 +16,7 @@
     "events-and-interceptors",
     "caller-identity",
     "---Consumers---",
+    "upgrading-to-0-4",
     "consumer-guide",
     "how-to",
     "migration-from-vault",

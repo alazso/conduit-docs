@@ -7,7 +7,7 @@ This guide is for plugin developers who want to spend, check, or move money: sho
 
 ## 1. Depend on the API
 
-Add `conduit-api` as a **`compileOnly`** dependency. The actual classes are provided at runtime by the installed Conduit plugin, so you never bundle them.
+Add `conduit-api` as a **`compileOnly`** dependency. The actual classes are provided at runtime by the installed Conduit plugin. Never shade, bundle or relocate `conduit-api`, and keep it off your runtime classpath: exactly one copy of the API exists on a server, the one inside the Conduit plugin jar.
 
 ```kotlin
 repositories {
@@ -31,34 +31,119 @@ dependencies:
     Conduit:
       load: BEFORE
       required: true   # use false if your plugin should still load without an economy
+      join-classpath: true
 ```
+
+`join-classpath: true` gives your plugin access to the classes of the Conduit plugin, where the API lives.
 
 ## 2. Resolve the economy
 
-You almost never need the `onEnable` dance Vault forced on you. Use `whenProviderAvailable`: it runs your code as soon as a provider exists, whether that is before or after your plugin enables.
+You almost never need the `onEnable` dance Vault forced on you. How you get the economy depends on how long you keep it.
+
+### Plugins that keep the economy
+
+A plugin that stores the economy in a field subscribes with `Conduit.subscribeProvider`. The registry keeps the field current, whatever the load order:
+
+```java
+import so.alaz.conduit.api.Conduit;
+import so.alaz.conduit.api.economy.Economy;
+
+public final class RewardPlugin extends JavaPlugin {
+
+    // Written by the subscription, read by commands and listeners.
+    private volatile Economy economy;
+
+    @Override
+    public void onEnable() {
+        Conduit.subscribeProvider(Economy.class, this, handle -> this.economy = handle);
+    }
+
+    void reward(UUID player) {
+        Economy current = economy;
+        if (current == null) {
+            return; // no economy provider has registered yet
+        }
+        current.deposit(player, new BigDecimal("100.00"), "daily reward")
+            .thenAccept(result -> result
+                .ifSuccess(s -> getLogger().info("New balance: " + current.format(s.newBalance())))
+                .ifIndeterminate(i -> getLogger().warning("Outcome unknown: " + i.describe()))
+                .ifFailure(r -> getLogger().warning(r.describe())));
+    }
+}
+```
+
+- The consumer runs now if a provider is registered, and again after every change of the active provider. It is not called when the new active backend does not implement the subscribed service; the handle it holds keeps serving its backend until that backend leaves.
+- Calls to one consumer run one at a time, in the order of the changes, on a thread inside a registry call or a plugin disable. The consumer must not block and must not assume the server thread, so it only stores the handle in a `volatile` field.
+- The subscription ends when your plugin is disabled, or when you call `Conduit.getRegistry().unsubscribeProvider(consumer)`. No `onDisable` code is needed. For a plugin that is not enabled, `subscribeProvider` throws `IllegalStateException`, so subscribe from `onEnable`.
+- When the last provider leaves, the consumer is not called. The stored handle then answers `Rejected(provider_retired)` until a new provider registers and the subscription delivers its handle.
+
+`subscribeProvider` is new in contract 1.1, and on Conduit 0.3.x the call fails with `NoSuchMethodError`. Check the running Conduit first in `onEnable`, and treat a `LinkageError` as "Conduit too old":
+
+```java
+try {
+    Conduit.runtimeApiVersion();
+} catch (LinkageError conduitTooOld) {
+    getLogger().severe("Conduit 0.4.0 or later (contract 1.1) is required.");
+    getServer().getPluginManager().disablePlugin(this);
+    return;
+}
+Conduit.subscribeProvider(Economy.class, this, handle -> this.economy = handle);
+```
+
+The [Provider Guide](/docs/provider-guide#requiredapiversion) describes the full packaging and enable rule.
+
+### One-time actions
+
+`whenProviderAvailable` runs your code once, as soon as a provider exists, whether that is before or after your plugin enables:
 
 ```java
 import so.alaz.conduit.api.Conduit;
 import so.alaz.conduit.api.economy.Economy;
 
 Conduit.whenProviderAvailable(Economy.class, economy -> {
-    // economy is ready and dispatch-decorated (validation + events + interceptors)
+    // a handle: amount checks, interceptors and events apply
 });
 ```
 
-Other resolution options:
+It runs once. A handle stored from it is never replaced, and after its provider leaves it answers `Rejected(provider_retired)` for good. Use it for one-time setup, and `subscribeProvider` for a handle you keep.
+
+<Callout title="Changed in 0.4.0">
+In 0.3.x an economy stored from `whenProviderAvailable` kept calling its provider after the provider left. In 0.4.0 it is retired with its provider. Keep a stored economy with `subscribeProvider`.
+</Callout>
+
+### Other resolution options
 
 ```java
-Conduit.getEconomy();      // active Economy, or throws ProviderNotFoundException
-Conduit.findEconomy();     // Optional<Economy>, empty if none registered
-Conduit.isInitialized();   // false before Conduit enables / after it disables
+Conduit.getEconomy();          // active Economy handle, or throws ProviderNotFoundException
+Conduit.findEconomy();         // Optional<Economy>, empty if none registered
+Conduit.isInitialized();       // false before Conduit enables / after it disables
+Conduit.runtimeApiVersion();   // contract of the running Conduit, "1.1" on 0.4.0
 ```
 
-Use `getEconomy()` when an economy is mandatory and you want to fail loudly. Use `findEconomy()` when you can degrade gracefully. Use `whenProviderAvailable(...)` in startup paths to avoid any ordering assumptions.
+Use `getEconomy()` when an economy is mandatory for one call and you want to fail loudly. Use `findEconomy()` when you can degrade gracefully. `Conduit.API_VERSION` is a compile-time constant: in your plugin it holds the contract you compiled against, not the running one.
+
+### Handles
+
+Every `Economy` the registry returns is a handle bound to one backend for its lifetime. Every mutation on it runs Conduit's amount checks, interceptors and events. After its provider unregisters, or the provider's plugin is disabled, the handle is retired: mutations and account calls answer `Rejected` with the code `provider_retired` without calling the provider, and reads fail with `ProviderNotFoundException`. A call already handed to the provider completes with the provider's answer. A handle never switches to another backend.
+
+To use a specific provider, resolve it by its id (`Economy.getName()`, compared ignoring case), active or not:
+
+```java
+Optional<Economy> essentials = Conduit.getRegistry().getProvider("EssentialsX");
+List<Economy> all = Conduit.getRegistry().getProviders(Economy.class);   // every registered backend, in priority order
+```
 
 ## 3. Move money and handle the result
 
-Every mutation returns `CompletableFuture<EconomyResult>`. `EconomyResult` is sealed, so you handle each case explicitly.
+Every mutation returns `CompletableFuture<EconomyResult>`. `EconomyResult` is sealed, with eight cases in three classes:
+
+| Class | Cases |
+| --- | --- |
+| Committed | `Success` |
+| Known, no effect | `InsufficientFunds`, `AccountNotFound`, `CurrencyNotSupported`, `Rejected`, `Unsupported`, `ProviderError` |
+| Unknown | `Indeterminate` |
+
+Handle each case explicitly:
 
 ```java
 import so.alaz.conduit.api.result.EconomyResult;
@@ -76,43 +161,91 @@ economy.deposit(playerUuid, new BigDecimal("100.00"), "daily reward")
             case EconomyResult.CurrencyNotSupported c ->
                 getLogger().warning("Unsupported currency: " + c.currency().id());
             case EconomyResult.Rejected r ->
-                getLogger().info("Vetoed by policy: " + r.reason());
+                getLogger().info("Refused (" + r.code() + "): " + r.reason());
+            case EconomyResult.Unsupported u ->
+                getLogger().info("Not supported by this provider: " + u.feature());
             case EconomyResult.ProviderError e ->
-                getLogger().severe("Backend error: " + e.message());
+                getLogger().severe("Backend error, nothing changed: " + e.message());
+            case EconomyResult.Indeterminate i ->
+                getLogger().warning("Outcome unknown, not retried: " + i.message());
         }
     });
 ```
 
-If you only care about success:
+- `Rejected.code()` is machine-readable and may be null. Conduit's own codes are `interceptor_veto` (an interceptor refused or threw), `provider_retired` (the handle is retired) and `shutting_down` (refused before any work started because the runtime or the provider is shutting down). A provider's own codes have the form `<provider id>:<code>` in lower case, for example `essentialsx:max_money`.
+- `Unsupported.feature()` is `idempotency` for a request with an operation id to a provider that is not a `TransactionalEconomy`, `currency` for a currency other than the default on a provider that is not a `MultiCurrencyEconomy` (a multi-currency provider answers `CurrencyNotSupported` instead), or another description.
+- `ProviderError` always means that nothing changed.
+
+<Callout title="Changed in 0.4.0">
+`Unsupported` and `Indeterminate` are new. A plugin compiled against 0.3.x throws `MatchException` when its `switch` without a `default` meets one of them. Recompile against 0.4.0 and add both arms.
+</Callout>
+
+If you only care about some outcomes, chain the helpers:
 
 ```java
 economy.deposit(uuid, amount, "reward")
-    .thenAccept(r -> r.ifSuccess(s ->
-        player.sendMessage("You received " + economy.format(amount))));
+    .thenAccept(result -> result
+        .ifSuccess(s -> getLogger().info("New balance: " + s.newBalance()))
+        .ifIndeterminate(i -> getLogger().warning("Outcome unknown, not retried: " + i.describe()))
+        .ifFailure(r -> getLogger().warning(r.describe())));
 ```
 
-`r.success()` returns `Optional<EconomyResult.Success>` if you prefer that style.
+`ifFailure` runs only for the six known no-effect cases. An `Indeterminate` result may have committed, so it goes to `ifIndeterminate` and never to `ifFailure`. `r.success()` returns `Optional<EconomyResult.Success>`, and `r.isIndeterminate()` tests for the unknown case. `describe()` returns a short, non-localized summary meant for logs, not for players. `ifFailure`, `ifIndeterminate` and `describe()` are `@ApiStatus.Experimental`.
+
+### Unknown outcomes
+
+An `Indeterminate` mutation may have committed. Do not refund, do not tell the player it failed, and do not resubmit it without an operation id. Conduit never retries a mutation.
+
+- On a `TransactionalEconomy`, resubmit the same request with the same operation id. If the first attempt committed, the answer is its stored `Success` with `replayed()` set, and no money moves again. `findOperation(operationId)` answers the same question without resubmitting; a lookup that fails means "unknown", never "not committed".
+- On any other provider there is no safe automatic recovery. Keep the action pending and report it.
+
+```java
+// One id per logical action, stored with the order.
+UUID operationId = UUID.nameUUIDFromBytes(("shop:order:" + orderId).getBytes(StandardCharsets.UTF_8));
+
+economy.transaction()
+    .withdraw(playerId, price)
+    .idempotencyKey(operationId)
+    .reason("order " + orderId)
+    .execute()
+    .thenAccept(result -> {
+        switch (result) {
+            case EconomyResult.Success s       -> fulfil(orderId);      // committed now, or the first attempt had
+            case EconomyResult.Indeterminate i -> keepPending(orderId); // still unknown: try again later with the same id
+            default                            -> cancel(orderId);      // known no effect
+        }
+    });
+```
+
+Cancelling on a no-effect answer is safe once the first attempt's future has completed. While the first attempt may still be running in the provider, keep the order pending. A provider that is not a `TransactionalEconomy` answers this keyed request with `Unsupported("idempotency")`.
 
 ### Reducing boilerplate in your own plugin
 
-The resolve-and-handle pattern is worth wrapping **once** in your plugin so call sites stay short. Keep the wrapper async and `BigDecimal` (never add a blocking or `double` variant):
+The resolve-and-handle pattern is worth wrapping **once** in your plugin so call sites stay short. Keep the wrapper async and `BigDecimal` (never add a blocking or `double` variant), and build it on a handle kept by `subscribeProvider`:
 
 ```java
 public final class Econ {
-    public static CompletableFuture<EconomyResult> deposit(UUID uuid, BigDecimal amount, String reason) {
-        CompletableFuture<EconomyResult> out = new CompletableFuture<>();
-        Conduit.whenProviderAvailable(Economy.class, economy ->
-            economy.deposit(uuid, amount, reason).whenComplete((r, err) -> {
-                if (err != null) out.completeExceptionally(err); else out.complete(r);
-            }));
-        return out;
+
+    private volatile Economy economy;
+
+    public Econ(Plugin plugin) {
+        Conduit.subscribeProvider(Economy.class, plugin, handle -> this.economy = handle);
+    }
+
+    public CompletableFuture<EconomyResult> deposit(UUID uuid, BigDecimal amount, String reason) {
+        Economy current = economy;
+        if (current == null) {
+            return CompletableFuture.completedFuture(
+                new EconomyResult.ProviderError("No economy provider is registered", null));
+        }
+        return current.deposit(uuid, amount, reason);
     }
 }
 ```
 
-Then call `Econ.deposit(uuid, amount, "reward").thenAccept(...)` everywhere.
+Create it once in `onEnable` (`econ = new Econ(this)`), then call `econ.deposit(uuid, amount, "reward").thenAccept(...)` everywhere. With no provider it answers `ProviderError` at once.
 
-Conduit also ships an experimental one-line facade on the `Conduit` class: `Conduit.deposit`, `Conduit.withdraw` and `Conduit.transfer` (each with `UUID` or `OfflinePlayer` accounts and a `BigDecimal` or `long` amount), and `Conduit.balance`. They call the active economy and add no behavior of their own. With no provider registered, the three mutations return a completed future holding `EconomyResult.ProviderError`, and `balance` returns a future that fails with `ProviderNotFoundException`. The facade is `@ApiStatus.Experimental` and may change before 1.0.
+Conduit also ships an experimental one-line facade on the `Conduit` class: `Conduit.deposit`, `Conduit.withdraw` and `Conduit.transfer` (each with `UUID` or `OfflinePlayer` accounts and a `BigDecimal` or `long` amount), and `Conduit.balance`. They call the active economy and add no behavior of their own: each one-liner becomes one request through the same pipeline as a call on a handle. With no provider registered, the three mutations return a completed future holding `EconomyResult.ProviderError`, and `balance` returns a future that fails with `ProviderNotFoundException`. The facade is `@ApiStatus.Experimental` and may change before 1.0.
 
 ## 4. The operations you have
 
@@ -120,20 +253,27 @@ On the base `Economy`:
 
 | Operation | Returns | Notes |
 |---|---|---|
-| `hasAccount(uuid)` | `CompletableFuture<Boolean>` | |
-| `createAccount(uuid)` / `deleteAccount(uuid)` / `renameAccount(uuid, newName)` | `EconomyResult` | a provider may refuse: the EssentialsX and PlayerPoints bridges answer `ProviderError` to `deleteAccount` and `renameAccount` for an existing account (EssentialsX answers `AccountNotFound` for an unknown one) |
-| `getBalance(uuid)` | `CompletableFuture<Balance>` | `Balance(owner, currency, amount)` |
+| `hasAccount(uuid)` | `CompletableFuture<Boolean>` | `true` if the provider holds a record for the account; a failed read fails the future |
+| `createAccount(uuid)` | `EconomyResult` | `Success` only when it created the record, `Rejected` with a provider code for an existing one, `Unsupported` when the provider cannot create accounts |
+| `deleteAccount(uuid)` / `renameAccount(uuid, newName)` | `EconomyResult` | `deleteAccount` succeeds only at a zero balance; `renameAccount` creates nothing. A provider that cannot do either answers `Unsupported`. Both first-party bridges answer all three lifecycle calls with `Unsupported` |
+| `getBalance(uuid)` | `CompletableFuture<Balance>` | `Balance(owner, currency, amount)`; zero for an account with no record; a failed read fails the future |
 | `getBalances(collection)` | `CompletableFuture<Map<UUID,Balance>>` | batch read |
 | `deposit(uuid, amount[, reason])` | `EconomyResult` | amount > 0 |
 | `withdraw(uuid, amount[, reason])` | `EconomyResult` | amount > 0 |
-| `set(uuid, amount)` | `EconomyResult` | amount >= 0 |
-| `transfer(from, to, amount[, reason])` | `EconomyResult` | one call, atomicity is the provider's guarantee, amount > 0, `from` and `to` must differ |
+| `set(uuid, amount)` | `EconomyResult` | amount >= 0; the provider returns an `ADMIN_SET` entry when it can state the balance before and after |
+| `transfer(from, to, amount[, reason])` | `EconomyResult` | one call, atomic only when the provider declares `ECONOMY_ATOMIC_TRANSFER`, amount > 0, `from` and `to` must differ |
+| `execute(request)` | `EconomyResult` | the single entry point for a money mutation; every other mutation becomes one `MutationRequest` |
+| `transaction()` | `TransactionBuilder` | builds one request from an operation plus `currency`, `reason`, `metadata`, `actor` and `idempotencyKey` |
 | `canDeposit/canWithdraw(uuid, amount)` | `CompletableFuture<Boolean>` | requires `ECONOMY_PREFLIGHT` |
 | `format(amount)` | `String` | currency-aware formatting |
 
-**Prefer `transfer` over manual withdraw-then-deposit.** `transfer` is a single call, and the provider is responsible for moving the money as one unit, so your plugin does not own the "withdraw succeeded, deposit failed" case. Whether the move is atomic is the provider's guarantee. The [EssentialsX bridge](/docs/installation#essentialsx-bridge) debits, then credits, and writes the old balance back if the credit fails: compensated, not atomic. Always read the result: surface a `ProviderError` from `transfer` (log its `message()` and tell the player), do not ignore it. With the EssentialsX bridge the message says whether the debit was rolled back.
+A `createAccount`, `deleteAccount` or `renameAccount` whose provider throws, or returns no future, completes exceptionally instead of with a result, so handle the exceptional completion of a lifecycle call as well.
 
-**A transfer from an account to itself is refused.** When `from` equals `to`, `transfer` throws `IllegalArgumentException` synchronously, like an invalid amount: the future does not carry it, no interceptor runs, no event fires and no balance changes. Check for it before calling if a player can name themselves as the recipient.
+**Prefer `transfer` over manual withdraw-then-deposit.** `transfer` is a single call, and the provider is responsible for moving the money as one unit, so your plugin does not own the "withdraw succeeded, deposit failed" case. Only a provider that declares `Capability.ECONOMY_ATOMIC_TRANSFER` promises that a failed transfer debits nothing, and neither first-party bridge declares it: the [EssentialsX bridge](/docs/installation#essentialsx-bridge) debits, then credits, and writes the debit back if the credit fails. Always read the result. `ProviderError` means nothing changed: log its `message()` and tell the player. `Indeterminate` means the outcome is unknown, for example when the EssentialsX bridge may have written the credit, or when writing the debit back failed and the source may be short. Never refund or report a failure for it.
+
+**A transfer from an account to itself is refused.** When `from` equals `to`, `transfer` throws `IllegalArgumentException` (`transfer source and destination must differ: <uuid>`) synchronously while the request is built, like an invalid amount: the future does not carry it, no interceptor runs, no event fires and no balance changes. Check for it before calling if a player can name themselves as the recipient.
+
+**Amounts.** An amount is a positive `BigDecimal` (`set` also accepts zero) of at most 1000000000000000. A null, zero or negative amount (a negative one for `set`) throws `IllegalArgumentException` synchronously. The scale is checked against the provider's own definition of the currency: trailing zeros are accepted (`1.000` on a two-decimal currency), and an amount with more decimal places than the currency allows once its trailing zeros are removed throws `IllegalArgumentException`, as does an amount above the ceiling. These two checks run after the checks that answer with a result (a retired handle, a keyed request the provider cannot serve, an unknown currency). Amounts are never rounded.
 
 ## 5. Use capabilities before calling gated methods
 
@@ -154,6 +294,8 @@ Conduit.getRegistry().getProvider(BankingEconomy.class)
     .ifPresent(bank -> bank.getBankBalance("spawn_bank").thenAccept(...));
 ```
 
+`getProvider(BankingEconomy.class)` is present only when the active backend implements `BankingEconomy`, never for a lower-ranked backend. `getProviders(BankingEconomy.class)` lists every registered backend that does. `BankingEconomy` is `@ApiStatus.Experimental`.
+
 See [Capabilities](/docs/capabilities) and [Extension Interfaces](/docs/extension-interfaces).
 
 ## 6. React to money movement with events
@@ -164,11 +306,14 @@ Conduit fires post-commit events. Listen to them like any Bukkit event:
 @EventHandler
 public void onTxn(EconomyTransactionEvent event) {
     Transaction t = event.getTransaction();
+    UUID operationId = event.getOperationId();   // same on every event of one operation, or null
     // analytics, logging, quest progress, achievements...
 }
 ```
 
-Economy events are **asynchronous**: the handler runs on an async thread, and events have no ordering guarantee. Schedule any Bukkit API call back onto the main thread. Events are **non-cancellable**: the money already moved. To **block** an operation before it happens, register an [interceptor](/docs/events-and-interceptors) instead.
+Conduit publishes one `EconomyTransactionEvent` per entry the provider returns in a fresh `Success`, and none for a replay or any other result. A transfer fires a `TRANSFER_IN` event only when the provider returns that entry. `getOperationId()` pairs the two events of a transfer on a provider with operation ids; the first-party bridges have none, so their events carry null.
+
+Economy events are **asynchronous**: the handler runs on an async thread, and events have no ordering guarantee. They are delivered at most once. Schedule any Bukkit API call back onto the main thread. Events are **non-cancellable**: the money already moved. To **block** an operation before it happens, register an [interceptor](/docs/events-and-interceptors) instead.
 
 ## 7. Attribute your plugin (optional but recommended)
 
@@ -181,9 +326,12 @@ CallerToken.runWith(token, () -> economy.deposit(uuid, amount, "shop sale"));
 
 Without this, your transactions are attributed to `CallerToken.ANONYMOUS`. The token is a label for attribution, not authentication. See [Caller Identity](/docs/caller-identity) for the threading rules.
 
+To name the player on whose behalf an operation runs, set the actor on the builder: `economy.transaction().withdraw(uuid, price).actor(buyerUuid).execute()`. The actor travels in the request and is recorded on the provider's entries.
+
 ## 8. Threading reminders
 
-- Continuations on the default `CompletableFuture` executor are fine; do not block them with `.join()` in production.
+- A future completes on a thread the provider chooses. With the EssentialsX bridge a balance change completes on the server main thread (a change requested on the main thread completes before the call returns, unless EssentialsX is changing a balance at that moment), and reads complete on an async thread. With the PlayerPoints bridge a call that reaches PlayerPoints completes on an async thread. An answer that needs no work, such as a veto or an `Unsupported`, is already complete, so its callback runs on the calling thread.
+- Write callbacks that work on any thread, never block them with `.join()` in production, and schedule Bukkit work explicitly. A listener of the EssentialsX balance event must not wait on the main thread for a result of the bridge: the change it requests runs after EssentialsX writes.
 - The `CallerToken` is bound only inside `runWith`/`callWith` on the calling thread. An economy call made later in a continuation, on your own executor or in a scheduler callback sees `ANONYMOUS`. Rebind with `CallerToken.runWith(...)` there, or wrap the executor with `CallerToken.propagating(executor)` while the token is bound.
 - Bukkit API calls (sending messages, world edits) must happen on the main/region thread. Marshal back with your scheduler before touching the world from a future callback or from an economy event handler.
 
@@ -191,4 +339,5 @@ Without this, your transactions are attributed to `CallerToken.ANONYMOUS`. The t
 
 - [How-To Recipes](/docs/how-to): concrete "how do I X" answers.
 - [Migrating from Vault](/docs/migration-from-vault): side-by-side porting.
+- [Upgrading from 0.3.x to 0.4.0](/docs/upgrading-to-0-4): what changed in 0.4.0.
 - [API Reference](/docs/api-reference): every type at a glance.

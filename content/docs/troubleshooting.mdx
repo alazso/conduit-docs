@@ -18,26 +18,44 @@ description: "Common problems and their fixes."
 - Paper on Minecraft 26.1+? Older server software or game versions are unsupported. Folia is not tested, and the EssentialsX bridge declares `folia-supported: false`. See [Installation](/docs/installation#folia).
 - Look for the actual stack trace in the server log; an `UnsupportedClassVersionError` means wrong Java.
 
+## A bridge disables itself after an update
+
+**Symptom:** the server log shows `Conduit 0.4.0 or later (contract 1.1) is required; the Conduit EssentialsX bridge will not register.`, or the same line for the PlayerPoints bridge, and the bridge disables itself.
+
+**Cause:** the bridge is from Conduit 0.4.0 or later, and the installed Conduit is older than 0.4.0.
+
+**Fix:** update Conduit and the bridges together, to the same release. See [Upgrading from 0.3.x to 0.4.0](/docs/upgrading-to-0-4).
+
 ## `IllegalStateException: Conduit runtime is not initialised`
 
-**Cause:** you called `Conduit.getRegistry()` / `getEconomy()` before Conduit enabled (or after it disabled).
+**Cause:** you called `Conduit.getRegistry()`, `getEconomy()`, `subscribeProvider(...)` or `whenProviderAvailable(...)` before Conduit enabled (or after it disabled).
 
-**Fix:** do not resolve the economy in static initializers or very early bootstrap. Use `Conduit.whenProviderAvailable(...)`, or guard with `Conduit.isInitialized()`. Declare Conduit as a `load: BEFORE` dependency in your `paper-plugin.yml`.
+**Fix:** do not resolve the economy in static initializers or very early bootstrap. In `onEnable`, use `Conduit.subscribeProvider(...)` to keep a current handle or `Conduit.whenProviderAvailable(...)` for a single lookup, or guard with `Conduit.isInitialized()`. Declare Conduit in your `paper-plugin.yml` with `load: BEFORE` and `join-classpath: true`.
+
+## `IllegalStateException: Plugin <name> is not enabled.`
+
+**Cause:** `register`, `subscribeProvider`, `registerCaller` or `registerInterceptor` was called with a plugin that is not enabled: from its `onDisable`, or from a task, a future callback or a `whenProviderAvailable` consumer that ran after the plugin was disabled. Conduit removes a plugin's registrations once, when it is disabled, so it refuses new ones from a plugin that is not enabled.
+
+**Fix:** register from `onEnable`. Code that can run after your plugin is disabled must not register with Conduit.
 
 ## `ProviderNotFoundException`
 
-**Cause:** `Conduit.getEconomy()` (or `requireProvider`) was called when no provider is registered.
+**Cause:** one of these:
+- `Conduit.getEconomy()` (or `requireProvider`) was called when no provider is registered. `Conduit.balance(...)` fails its future with this exception in the same case.
+- `requireProvider(X.class)` for an extension interface such as `TransactionalEconomy` was called while the active provider does not implement `X`, even if another registered provider does.
+- A read on a retired handle: a handle whose provider unregistered or whose plugin was disabled. Its reads (`getBalance`, `hasAccount` and the others) complete exceptionally with this exception.
 
-**Fix:** use `findEconomy()` (returns `Optional`) or `whenProviderAvailable(...)` if an economy might be absent, and feature-gate accordingly.
+**Fix:** use `findEconomy()` or `getProvider(X.class)` (both return `Optional`), or `whenProviderAvailable(...)`, if an economy or an extension might be absent, and feature-gate accordingly. A plugin that stores a handle keeps it current with `Conduit.subscribeProvider(...)`, which delivers the new handle after every change of the active provider. When the last provider leaves, the consumer is not called, so the stored handle keeps answering `Rejected(provider_retired)`, and its reads fail with `ProviderNotFoundException`, until a new provider registers and the subscription delivers its handle.
 
 ## `IllegalArgumentException` on deposit/withdraw/transfer
 
-**Cause:** you passed an invalid amount, or the same account as both `from` and `to` of a transfer. Amounts must be positive magnitudes no larger than 10^15; scale must not exceed the currency's decimal places.
+**Cause:** you passed an invalid amount, the same account as both `from` and `to` of a transfer, or metadata that holds the reserved key `conduit.native-type`. Amounts must be positive magnitudes (zero or more for `set`). Conduit then checks the ceiling of 10^15 (1000000000000000) first, and the scale second: the amount's decimal places, not counting trailing zeros, must not exceed the currency's decimal places.
 
 **Fix:**
 - Do not pass negative or zero to `deposit`/`withdraw`/`transfer` (use the method name for direction).
-- Round to the currency's `decimalPlaces()` before calling. A 2-decimal currency rejects `1.234`.
-- Do not call `transfer` or `transferIdempotent` with `from` equal to `to`. The message is `Cannot transfer from an account to itself: <uuid>`, and no balance changes.
+- Round to the currency's `decimalPlaces()` before calling. A 2-decimal currency rejects `1.234`; `1.230` is accepted. Conduit never rounds an amount.
+- Do not call `transfer` or `transferIdempotent` with `from` equal to `to`. Through Conduit the message is `transfer source and destination must differ: <uuid>`, and no balance changes. The provider's own message, such as `Cannot transfer from an account to itself: <uuid>` from both bridges, appears only when a provider is called directly, without Conduit.
+- Do not put `conduit.native-type` (`Transaction.NATIVE_TYPE_KEY`) in the metadata of a request: a provider writes it on its own entries, and a `MutationRequest` that holds it cannot be built.
 - Note this throws **synchronously**, not via the future, because it is a programming error. A `.exceptionally(...)` on the future will not catch it; fix the call site.
 
 ## `CapabilityNotSupportedException`
@@ -48,9 +66,9 @@ description: "Common problems and their fixes."
 
 ## `IdempotencyMismatchException`
 
-**Cause:** you re-submitted an `operationId` with different parameters than the original call. This is corruption detection.
+**Cause:** you re-submitted an `operationId` that already committed on the same provider, with a different kind, account, counterparty, currency or amount. An operation id is unique per provider, not per account, so the same id on another account is a mismatch too. Amounts are compared after their trailing zeros are removed. The reason, metadata, actor and caller are not compared. This is corruption detection: the future completes exceptionally, and nothing changes.
 
-**Fix:** ensure each logical operation has a stable, unique `operationId`, and that re-submissions use identical parameters (`amount`, accounts, currency). See [Extension Interfaces](/docs/extension-interfaces).
+**Fix:** ensure each logical operation has a stable, unique `operationId`, and that re-submissions use identical parameters (kind, accounts, currency, amount). See [Extension Interfaces](/docs/extension-interfaces).
 
 ## My transactions are attributed to "anonymous"
 
@@ -58,23 +76,77 @@ description: "Common problems and their fixes."
 
 **Fix:** `registry.registerCaller(this)` once, wrap calls in `CallerToken.runWith(token, ...)`, and rebind there (or wrap the executor with `CallerToken.propagating(executor)` while the token is bound). See [Caller Identity](/docs/caller-identity).
 
-## `IllegalStateException` mentioning `MultiCurrencyEconomy` from the `TransactionBuilder`
+## `IllegalStateException` from the `TransactionBuilder`
 
-**Cause:** you called `.currency(...)` on a builder bound to an economy handle that is not a `MultiCurrencyEconomy`.
+**Cause:** the builder has no operation, or a second one. `execute()` with no operation throws `No operation configured on TransactionBuilder; call withdraw/deposit/set/transfer first`. A second call to `withdraw`, `deposit`, `set` or `transfer` on the same builder throws `TransactionBuilder already has a configured operation: <kind>`.
 
-**Fix:** only use `.currency(...)` when the active provider implements `MultiCurrencyEconomy`. Check with `getProvider(MultiCurrencyEconomy.class)` first.
+**Fix:** configure exactly one operation per builder, and start a new builder for each mutation. A currency, an idempotency key or another combination the provider cannot serve does not throw: `execute()` answers `Unsupported` or `CurrencyNotSupported`.
+
+## `MatchException` from a `switch` over `EconomyResult`
+
+**Cause:** the plugin was compiled against Conduit 0.3.x. `EconomyResult` has eight cases, and a `switch` without a `default` that was compiled before `Unsupported` and `Indeterminate` existed throws `MatchException` when it meets one of them.
+
+**Fix:** recompile the plugin against Conduit 0.4.0 and add arms for `Unsupported` and `Indeterminate`. As a server owner, update the plugin to a release that supports Conduit 0.4.0.
+
+## Provider registration fails
+
+**`IllegalArgumentException`:** `Economy provider '<id>' requires Conduit API <version> but this runtime provides <version>; refusing to register an incompatible provider.` The provider was built for a newer contract than the running Conduit. Update Conduit.
+
+**`IllegalStateException`:** `An economy provider with id '<id>' is already registered; provider ids are compared ignoring case.` Two providers report the same id (`Economy.getName()`). Keep only one of them. The message `Provider instance already registered: <class>.` means that one provider instance was registered twice.
+
+## A mutation answers `Rejected` with `provider_retired`
+
+**Cause:** the call went to a stored handle whose provider has left: it unregistered, or its plugin was disabled. A retired handle never switches to another provider. Its mutations and account calls answer `Rejected(provider_retired)` without calling the provider, and its reads fail with `ProviderNotFoundException`.
+
+**Fix:** keep the handle current with `Conduit.subscribeProvider(Economy.class, plugin, consumer)`. The consumer receives the new handle after every change of the active provider; store it in a `volatile` field. When the last provider leaves, the consumer is not called, so the stored handle keeps answering `Rejected(provider_retired)`, and its reads fail with `ProviderNotFoundException`, until a new provider registers and the subscription delivers its handle. See [Consumer Guide](/docs/consumer-guide).
+
+## A mutation answers `Rejected` with `interceptor_veto`
+
+**Cause:** an interceptor that a plugin registered refused the operation, or threw while it checked it. An interceptor that throws vetoes the operation, and Conduit logs `Economy interceptor registered by <plugin> threw during pre-authorisation of <type> for <target>; the operation is vetoed` with the exception. The provider was not asked to make the change, and no money moved.
+
+**Fix:** find the plugin that registered the interceptor (a guard, freeze or anti-cheat plugin, for example) and check its rules. When the log line names a plugin, the fault is in that plugin's interceptor.
+
+## A mutation answers `Rejected` with an `essentialsx:` or `playerpoints:` code
+
+**Cause:** the economy plugin refused the change, and the balance stays as it was. The EssentialsX bridge answers `essentialsx:max_money` (above `max-money`), `essentialsx:min_money` (below `min-money`, or negative without `essentials.eco.loan`) and `essentialsx:economy_disabled` (`disable-eco: true` turned on by a reload). The PlayerPoints bridge answers `playerpoints:give_refused`, `playerpoints:take_refused` or `playerpoints:set_refused` when a plugin cancels the PlayerPoints change, and `playerpoints:out_of_range` for an amount above 2147483647, or for a deposit or transfer that would take the balance it credits above 2147483647.
+
+**Fix:** check the setting or the plugin the code points to. See [Installation](/docs/installation) for what each bridge reports.
+
+## A mutation answers `Unsupported`
+
+**Cause:** the provider cannot perform this kind of request, and it was not called; nothing changed. `Unsupported("idempotency")` has two causes: a keyed request (`idempotencyKey(...)` on the builder) to a provider that is not a `TransactionalEconomy`, or any keyed request, the `*Idempotent` methods included, to a `TransactionalEconomy` that does not implement `execute` itself, such as a provider compiled against 0.3.x. `Unsupported("currency")` answers a currency other than the default on a provider that is not multi-currency. Both bridges answer `createAccount`, `deleteAccount` and `renameAccount` with `Unsupported`.
+
+**Fix:** check `getProvider(TransactionalEconomy.class)` or `getProvider(MultiCurrencyEconomy.class)` before you use those features, and treat `Unsupported` as a known no effect. A present `getProvider(TransactionalEconomy.class)` does not rule out the second cause of `Unsupported("idempotency")`: such a provider needs a release that implements `execute`. See [Extension Interfaces](/docs/extension-interfaces).
+
+## A mutation answers `Indeterminate`
+
+**Cause:** nobody can say whether the mutation committed. Conduit answers it when the provider throws, fails its future, or returns no result, and a bridge answers it when a write may have landed (see [Installation](/docs/installation)). `ifFailure` does not run for it.
+
+**Fix:** do not refund, do not tell the player it failed, and do not retry blindly: Conduit never retries a mutation. Check the balance before you act. On a `TransactionalEconomy`, resubmit the same request with the same operation id: if the first attempt committed, the answer is its stored `Success` with `replayed()` set, and no money moves again. On any other provider, keep the action pending and report it.
 
 ## Bukkit calls from a future callback throw "not on main thread"
 
-**Cause:** a future callback runs on the thread that completes the future, which is an async thread with both first-party bridges, and economy event handlers always run off the main thread. `EconomyTransactionEvent` and `EconomyAccountEvent` are asynchronous events. Touching the world or sending messages there is illegal.
+**Cause:** a future callback runs on the thread that completes the future, and the provider chooses that thread. With the PlayerPoints bridge it is an async thread. With the EssentialsX bridge a balance change completes on the main thread, and a read on an async thread. Economy event handlers always run off the main thread: `EconomyTransactionEvent` and `EconomyAccountEvent` are asynchronous events. Touching the world or sending messages there is illegal.
 
 **Fix:** marshal back to the main thread first (the global or Bukkit scheduler on Paper) before any Bukkit API call. Folia would need the region or entity scheduler, but Conduit has not been tested on Folia. See the recipe in [How-To](/docs/how-to).
 
 ## Two providers, the wrong one is active
 
-**Cause:** priority resolution picked the other one.
+**Cause:** priority resolution picked the other one, or `economy.provider-override` names no registered provider. An unmatched override makes Conduit log `The economy provider override '<name>' matches no registered provider; '<id>' is active by priority.`, and `/conduit info` shows `Provider override '<name>' matches no registered provider`.
 
-**Fix:** set `economy.provider-override` to the provider's `getName()` in `config.yml`, then restart the server. Confirm with `/conduit info`. See [Configuration](/docs/configuration).
+**Fix:** set `economy.provider-override` to the provider's `getName()` in `config.yml`, then restart the server. Ids are compared ignoring case, and `/conduit economy providers` lists them. Confirm with `/conduit info`. See [Configuration](/docs/configuration).
+
+## A guard plugin does not stop `/eco` or PlayerPoints commands
+
+**Cause:** Conduit sees only the changes made through Conduit. A change that the economy plugin makes itself, such as EssentialsX `/eco` or `/pay`, a PlayerPoints command, or a provider's own exchange or import, runs no Conduit interceptor and fires no Conduit event. A guard plugin that freezes a player through an interceptor does not stop those.
+
+**Fix:** none in Conduit. Restrict those commands with the economy plugin's own permissions.
+
+## A PlaceholderAPI balance shows `...`
+
+**Cause:** the balance has not been read yet, no economy provider is registered, or Conduit has shut down. `%conduit_balance%` and `%conduit_balance_formatted%` show `...` instead of a misleading `0`, and the first request for a player starts an asynchronous read.
+
+**Fix:** wait a moment; the value appears once the read completes. If it stays `...`, check `/conduit info` for an active provider, and `/conduit economy balance <player>` for a failed read. See [Commands](/docs/commands#placeholderapi).
 
 ## Still stuck?
 

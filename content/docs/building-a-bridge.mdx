@@ -14,7 +14,7 @@ If the plugin's author is willing to implement Conduit directly, that is always 
 
 ## Start from the template
 
-Copy `bridges/bridge-template`. It is a minimal, compiling provider skeleton wired to register with Conduit. The official `bridges/bridge-essentialsx` and `bridges/bridge-playerpoints` are real, working references you can read alongside it.
+Copy `bridges/bridge-template`. It is a minimal, compiling provider skeleton that follows the packaging and enable rule below. Its `TemplateEconomy` returns `"1.1"` from `requiredApiVersion()`. `createAccount` for an existing account answers `Rejected` with `template:account_exists`, `deleteAccount` with a balance answers `Rejected` with `template:balance_not_zero`, `renameAccount` answers `Unsupported`, and a debit from an account with no record answers `AccountNotFound`. `set` returns an `ADMIN_SET` entry and a transfer returns both of its entries. The official `bridges/bridge-essentialsx` and `bridges/bridge-playerpoints` are real, working references you can read alongside it.
 
 ## The shape of a bridge
 
@@ -25,14 +25,23 @@ A bridge is a class that:
 3. Translates the underlying plugin's results back into `EconomyResult` and `Balance`.
 4. Registers itself with the Conduit registry.
 
+A bridge implements the classic mutation methods (`deposit`, `withdraw`, `set`, `transfer` and their `reason` overloads) and inherits the default `Economy.execute`, which routes each request to them. A request with an operation id answers `Unsupported("idempotency")` and a request in another currency answers `Unsupported("currency")`; neither reaches the host. A request with an actor is served, and the default `execute` copies the actor onto every returned entry that has none. The full routing is described under [Classic provider: the default execute](/docs/provider-guide#classic-provider-the-default-execute).
+
 ```java
 public final class FooEconomyBridge implements Economy {
 
     private final FooEconomyApi foo;      // the wrapped plugin's API
-    private final Currency currency;
+    private final Executor hostThread;    // runs a task on the thread Foo applies its own changes on
+    private final Currency currency = SimpleCurrency.ofDefault("foo", "$", 2);
+
+    public FooEconomyBridge(FooEconomyApi foo, Executor hostThread) {
+        this.foo = foo;
+        this.hostThread = hostThread;
+    }
 
     @Override public String getName() { return "FooEconomy"; }
     @Override public Currency defaultCurrency() { return currency; }
+    @Override public String requiredApiVersion() { return "1.1"; }
     @Override public Set<Capability> capabilities() {
         // Advertise ONLY what Foo can actually do.
         return Set.of(Capability.ECONOMY_OFFLINE_PLAYERS);
@@ -41,16 +50,24 @@ public final class FooEconomyBridge implements Economy {
     @Override
     public CompletableFuture<EconomyResult> withdraw(UUID uuid, BigDecimal amount) {
         return CompletableFuture.supplyAsync(() -> {
-            if (foo.getBalance(uuid).compareTo(amount) < 0) {
-                return new EconomyResult.InsufficientFunds(foo.getBalance(uuid), amount, currency);
+            if (!foo.hasAccount(uuid)) {
+                return new EconomyResult.AccountNotFound(uuid);
+            }
+            BigDecimal before = foo.getBalance(uuid);
+            if (before.compareTo(amount) < 0) {
+                return new EconomyResult.InsufficientFunds(before, amount, currency);
             }
             BigDecimal after = foo.subtract(uuid, amount);
-            return new EconomyResult.Success(uuid, currency, after, null);
-        });
+            Transaction entry = new Transaction(UUID.randomUUID(), TransactionType.WITHDRAWAL, null, uuid,
+                    currency, amount, before, after, null, Map.of(), Instant.now());
+            return new EconomyResult.Success(uuid, currency, after, entry);
+        }, hostThread);
     }
     // ...
 }
 ```
+
+The `WITHDRAWAL` entry states the balance before and after, and Conduit publishes one event for it. A deposit returns a `DEPOSIT` entry the same way, a `set` an `ADMIN_SET` entry, and a transfer its `TRANSFER_OUT` and `TRANSFER_IN` entries.
 
 ## The hard parts of bridging
 
@@ -64,6 +81,8 @@ If the wrapped plugin is synchronous and main-thread-only, you cannot simply mov
 
 - Marshal to the main thread for the underlying call, then complete the future. This keeps correctness at the cost of main-thread time.
 - On Java 25 you can use a virtual-thread executor to avoid pinning platform threads while you wait, but the underlying plugin's threading rules still apply.
+
+If the host applies its own changes on one thread, run the bridge's writes on that thread too, so a change of the bridge never lands between the read and the write of a change the host makes there. The EssentialsX bridge runs balance changes on the server main thread, where EssentialsX applies its own, and runs reads on an async thread.
 
 Be honest about what you can deliver: a bridge over a sync backend is still bounded by that backend.
 
@@ -80,42 +99,109 @@ A bridge that lies about capabilities turns "graceful degradation" into runtime 
 
 ### Atomic transfer
 
-If the backend lacks an atomic transfer, you must either implement one safely (for example, withdraw and, on failure to credit, refund), or accept that you are emulating it. Prefer the backend's native transfer if it has one. Document the guarantee you actually provide.
+Declare `ECONOMY_ATOMIC_TRANSFER` only if the host commits both legs of a transfer in one transaction. Prefer the backend's native transfer if it has one. Without it, a bridge compensates: it debits, credits, and undoes the debit when the credit fails. A compensating bridge answers `ProviderError` only when it knows both balances are as they were before; otherwise it answers `Indeterminate`.
 
-The EssentialsX bridge is an example of the emulated kind: its transfer is a debit followed by a credit, and if the credit fails it writes the old balance back.
+The EssentialsX bridge compensates and does not declare the flag. It writes the debit, then reads the recipient's balance and writes the credit. When the recipient's balance cannot be read, the credit fails before anything was written, or a read shows the recipient's balance unchanged, the bridge writes the debit back and reads it back. When the restored balance reads as before the transfer it answers `ProviderError` (`AccountNotFound` when EssentialsX has no user for the recipient); when it reads otherwise or cannot be read, `Indeterminate`. When the credit may have been written, the bridge keeps the debit and answers `Indeterminate`. When writing the debit back fails, the transfer answers `Indeterminate` and the source may be short by the amount.
 
 ### Self-transfer
 
-A transfer from an account to itself must never change a balance. The dispatch layer throws `IllegalArgumentException` before your `transfer` is called when `from` equals `to`, but the conformance suite calls your provider directly, so your own `transfer` overloads must refuse it too: throw `IllegalArgumentException` or resolve to a non-success result. The first-party bridges and `bridge-template` throw.
+A transfer from an account to itself must never change a balance. Through Conduit, `MutationRequest` refuses it with `IllegalArgumentException` before your `transfer` is called, but the conformance suite calls your provider directly, so your own `transfer` overloads must refuse it too: throw `IllegalArgumentException` or resolve to a non-success result. The first-party bridges and `bridge-template` throw.
 
 ### Pre-flight you cannot answer
 
-The PlayerPoints bridge does not advertise `ECONOMY_PREFLIGHT`, because any plugin can cancel a PlayerPoints change and a veto cannot be known ahead of time. Leave the flag out when the backend cannot give a reliable answer.
+The PlayerPoints bridge does not advertise `ECONOMY_PREFLIGHT`, because any plugin can cancel a PlayerPoints change and a veto cannot be known ahead of time. Leave the flag out when the backend cannot give a reliable answer. Without the flag, `canDeposit` and `canWithdraw` through Conduit throw `CapabilityNotSupportedException`.
+
+### Host refusals and failures
+
+- A change the host refuses answers `Rejected("<id>:<code>", reason)`, with a code that starts with the bridge id in lower case, and the balance stays as it was. The EssentialsX bridge answers `essentialsx:max_money`, `essentialsx:min_money` and `essentialsx:economy_disabled`; the PlayerPoints bridge answers `playerpoints:give_refused`, `playerpoints:take_refused`, `playerpoints:set_refused` and `playerpoints:out_of_range`.
+- A change that the host may have applied answers `Indeterminate`. When your future fails or your method throws during a change, Conduit answers `Indeterminate` for you.
+- A lifecycle call the host cannot perform (`createAccount`, `deleteAccount`, `renameAccount`) answers `Unsupported` without calling the host. A lifecycle call that throws, or returns no future, is not answered `Indeterminate`: Conduit fails the caller's future with that exception, or with `IllegalStateException`.
+- A balance read that the host fails fails the returned future. A balance read for an account the host does not know is zero.
+- A change that cannot start because the bridge is shutting down can answer `Rejected` with `shutting_down` (`EconomyResult.Rejected.SHUTTING_DOWN`) and change nothing, as the EssentialsX bridge does.
 
 ## Registering and lifecycle
 
-Register when both Conduit and the wrapped plugin are ready. Because Conduit registration is order-insensitive, the simplest robust pattern is to register in your bridge plugin's enable once the wrapped plugin's API is available:
+Register last in `onEnable`, after the enable rule, and unregister first in `onDisable`:
 
 ```java
-@Override
-public void onEnable() {
-    FooEconomyApi foo = hookFoo();   // get the wrapped plugin's API
-    FooEconomyBridge bridge = new FooEconomyBridge(foo);
-    Conduit.getRegistry().register(Economy.class, bridge, this, ServicePriority.Normal);
-}
+public final class FooBridgePlugin extends JavaPlugin {
 
-@Override
-public void onDisable() {
-    // unregister if you kept a reference
+    private FooEconomyBridge bridge;
+
+    @Override
+    public void onEnable() {
+        try {
+            Conduit.runtimeApiVersion();
+        } catch (LinkageError conduitTooOld) {
+            getLogger().severe("Conduit 0.4.0 or later (contract 1.1) is required; this bridge will not register.");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+        // Set up the host and the provider here; 1.1 types are safe from this point.
+        FooEconomyApi foo = hookFoo();        // get the wrapped plugin's API
+        this.bridge = new FooEconomyBridge(foo, hostExecutor());
+        Conduit.getRegistry().register(bridge, this, ServicePriority.Normal);
+    }
+
+    @Override
+    public void onDisable() {
+        if (bridge != null) {
+            Conduit.getRegistry().unregister(bridge);
+        }
+    }
 }
 ```
 
-Use `paper-plugin.yml` load-ordering so the wrapped plugin and Conduit load before your bridge.
+`Conduit.runtimeApiVersion()` does not exist on Conduit 0.3.x, so the guard disables the bridge there before it touches a 1.1 type. The [Provider Guide](/docs/provider-guide#requiredapiversion) describes the full packaging and enable rule.
+
+After `unregister` returns, Conduit retires the provider's handle: a consumer that still holds it gets `Rejected(provider_retired)` for a mutation and a failed future for a read, and a call already handed to your bridge completes with your bridge's answer. When a plugin is disabled without unregistering, Conduit removes its providers itself. `register` throws `IllegalStateException` for a plugin that is not enabled, so a bridge registers from `onEnable` only.
+
+<Callout title="Changed in 0.4.0">
+A bridge registers by instance with `register(bridge, this, priority)` and unregisters with `unregister(bridge)`. The typed `register(Economy.class, bridge, this, priority)` is deprecated since 0.4.0.
+</Callout>
+
+Load order comes from `paper-plugin.yml`. Declare Conduit with `load: BEFORE`, `required: true` and `join-classpath: true`, and the plugin you bridge with `load: BEFORE` and `required: true`, without `join-classpath`:
+
+```yaml
+dependencies:
+  server:
+    Conduit:
+      load: BEFORE
+      required: true
+      join-classpath: true
+    FooEconomy:
+      load: BEFORE
+      required: true
+```
 
 ## Prove it with conformance tests
 
-Run your bridge (or a faithful in-memory stand-in for the backend) against the conformance suite. A bridge that passes `AbstractEconomyConformanceTest` behaves like every other Conduit economy from a consumer's perspective, which is the whole point. The suite calls the provider from several threads at once and includes a self-transfer case, so the bridge must be safe for concurrent callers. The suite is in the `so.alaz.conduit:conduit-test-fixtures` Maven artifact: see [Testing & Conformance](/docs/testing-and-conformance#adding-the-dependency).
+Run your bridge (or a faithful in-memory stand-in for the backend) against the conformance suite. A bridge that passes `AbstractEconomyConformanceTest` behaves like every other Conduit economy from a consumer's perspective, which is the whole point. The suite calls the provider from several threads at once and includes self-transfer and account lifecycle cases, so the bridge must be safe for concurrent callers. The suite is in the `so.alaz.conduit:conduit-test-fixtures` Maven artifact: see [Testing & Conformance](/docs/testing-and-conformance#adding-the-dependency).
+
+- Override `prepareAccount` when accounts appear another way than through `createAccount` (on a player's first join, for example), and `openingBalance` when a new account starts with a balance.
+- A lifecycle case that needs something the bridge declines, such as a working `deleteAccount`, is skipped through a JUnit assumption.
+- Run `AbstractAtomicTransferConformanceTest` only when the bridge declares `ECONOMY_ATOMIC_TRANSFER`. Running it against a provider without the flag fails.
 
 ## Publishing your bridge
 
-Bridges are independent JARs. Ship yours separately; it depends on `conduit-api` (`compileOnly`) and the wrapped plugin's API (`compileOnly`), and declares both as `paper-plugin.yml` dependencies. Submit it to the community list so operators can find it. The Conduit team ships a small number of first-party reference bridges (EssentialsX and PlayerPoints); the long tail is community-owned by design.
+Bridges are independent JARs. Ship yours separately; it depends on `conduit-api` (`compileOnly`) and the wrapped plugin's API (`compileOnly`), and declares both as `paper-plugin.yml` dependencies. Build against a released `conduit-api` at a pinned version, and run the conformance suites from `conduit-test-fixtures` at the same version:
+
+```kotlin
+repositories {
+    maven("https://repo.papermc.io/repository/maven-public/")
+    maven("https://repo.alaz.so/releases")
+}
+
+dependencies {
+    // Conduit 0.4.0 or later for contract 1.1; conduit-api and conduit-test-fixtures share one version.
+    compileOnly("io.papermc.paper:paper-api:<paper>")
+    compileOnly("so.alaz.conduit:conduit-api:CONDUIT_VERSION")
+
+    testImplementation("so.alaz.conduit:conduit-api:CONDUIT_VERSION")
+    testImplementation("so.alaz.conduit:conduit-test-fixtures:CONDUIT_VERSION")
+}
+```
+
+Never shade, bundle or relocate `conduit-api`, and keep `conduit-api` and `conduit-test-fixtures` off your runtime classpath: exactly one copy of `so.alaz.conduit.api` exists on a server, the one inside the Conduit plugin jar. The first-party build checks this with `verifyNoBundledConduitApi`, which runs with `check` for every bridge and example and fails when the plugin jar (the shadow jar, when the project builds one) holds an entry under `so/alaz/conduit/api/` or `so/alaz/conduit/testing/`, or when the runtime classpath holds `conduit-api` or `conduit-test-fixtures`. A third-party bridge can copy the task from the root `build.gradle.kts` of the Conduit repository and make it stricter: a bridge outside that repository has no reason to hold any `so/alaz/conduit/` entry.
+
+Submit your bridge to the community list so operators can find it. The Conduit team ships a small number of first-party reference bridges (EssentialsX and PlayerPoints); the long tail is community-owned by design.

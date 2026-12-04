@@ -3,18 +3,20 @@ title: "API Reference"
 description: "A condensed map of the conduit-api surface."
 ---
 
-A condensed map of `conduit-api`. This is a quick reference, not a substitute for the Javadoc. Package root: `so.alaz.conduit.api`.
+A condensed map of `conduit-api`. This is a quick reference, not a substitute for the Javadoc. Package root: `so.alaz.conduit.api`. Members new in contract 1.1 carry `@ApiStatus.AvailableSince("1.1.0")`; [Upgrading to 0.4](/docs/upgrading-to-0-4) lists the changes.
 
 ## Entry point: `Conduit`
 
 | Member | Signature | Notes |
 |---|---|---|
-| `API_VERSION` | `String` (`"1.0"`) | API version this runtime ships |
+| `API_VERSION` | `String` (`"1.1"`) | compile-time constant: in your plugin it holds the contract you compiled against |
+| `runtimeApiVersion()` | `String` | contract version of the running Conduit; call it first in `onEnable` (a `LinkageError` means Conduit is older than 0.4.0) |
 | `isInitialized()` | `boolean` | runtime up? |
 | `getRegistry()` | `ProviderRegistry` | throws `IllegalStateException` if not initialized |
 | `getEconomy()` | `Economy` | throws `ProviderNotFoundException` if none |
 | `findEconomy()` | `Optional<Economy>` | empty if none |
-| `whenProviderAvailable(Class<T>, Consumer<T>)` | `void` | order-insensitive |
+| `whenProviderAvailable(Class<T>, Consumer<T>)` | `void` | order-insensitive; runs once, and the handle it receives is never replaced (it is retired after its backend leaves) |
+| `subscribeProvider(Class<T extends Economy>, Plugin, Consumer<T>)` | `void` | runs now if a provider is present and again after every change of the active provider; not called when the last provider leaves or when the new active backend does not implement the service, and the handle it holds then keeps serving its backend until that backend leaves; removed when the plugin is disabled; throws `IllegalStateException` for a plugin that is not enabled |
 | `deposit` / `withdraw` (account, amount, reason) | `CompletableFuture<EconomyResult>` | `@ApiStatus.Experimental`; account is `UUID` or `OfflinePlayer`, amount is `BigDecimal` or `long`; completed `ProviderError` if no provider |
 | `transfer` (from, to, amount, reason) | `CompletableFuture<EconomyResult>` | `@ApiStatus.Experimental`; same overloads and no-provider result as `deposit` |
 | `balance(UUID)` / `balance(OfflinePlayer)` | `CompletableFuture<Balance>` | `@ApiStatus.Experimental`; fails with `ProviderNotFoundException` if no provider |
@@ -24,9 +26,9 @@ A condensed map of `conduit-api`. This is a quick reference, not a substitute fo
 ## `economy.Economy` (extends `Capable`)
 
 ```java
-String getName();
+String getName();                              // the provider id, compared ignoring case
 Currency defaultCurrency();
-default String requiredApiVersion();           // "1.0"
+default String requiredApiVersion();           // "1.0"; a provider built against 0.4.0 returns "1.1"
 
 CompletableFuture<Boolean> hasAccount(UUID);
 CompletableFuture<EconomyResult> createAccount(UUID);
@@ -50,18 +52,70 @@ CompletableFuture<EconomyResult> set(UUID, BigDecimal);
 CompletableFuture<EconomyResult> transfer(UUID from, UUID to, BigDecimal);
 CompletableFuture<EconomyResult> transfer(UUID from, UUID to, BigDecimal, String reason);
 
+default CompletableFuture<EconomyResult> execute(MutationRequest);  // routes to the classic methods
 default String format(BigDecimal);
-default TransactionBuilder transaction();
+default TransactionBuilder transaction();      // TransactionBuilder.forEconomy(this)
 ```
 
 `transfer` requires `from` and `to` to be different accounts. Through Conduit, a transfer from an account to itself throws `IllegalArgumentException` synchronously and never changes a balance. The same holds for `MultiCurrencyEconomy.transfer(from, to, amount, currency)` and `TransactionalEconomy.transferIdempotent`.
 
+`execute` is the single entry point for a money mutation. The default serves a provider that implements the classic methods: a request with an operation id answers `Unsupported("idempotency")`, a request in another currency answers `Unsupported("currency")` (on a `MultiCurrencyEconomy` it calls the currency overload, and a `SET` answers `Unsupported("set in a non-default currency")`), and the request's actor is copied onto every returned entry that has none. See the [Provider Guide](/docs/provider-guide).
+
+Account lifecycle, for a provider that declares `"1.1"` or later:
+
+- `hasAccount`: true only for an account with a record; a tombstone is not a record.
+- `createAccount`: `Success` only when this call created the record; `Rejected` with a provider code for an existing one; `Unsupported` when the provider cannot create accounts.
+- `deleteAccount`: succeeds only when every balance is zero, else `Rejected` with a provider code; `Unsupported` when the provider cannot delete accounts.
+- `renameAccount`: creates nothing; `AccountNotFound` with no record, `Unsupported` without display names.
+- `accountsWith*`: a set, possibly empty, never a decline; a failed read completes exceptionally.
+- `getBalance`: zero for an account with no record; a failed read completes exceptionally, never zero.
+- A lifecycle `Success` has the account, the default currency, the balance at completion, a null `transaction`, no entries and `replayed` false.
+
+Through a handle, a lifecycle call (`createAccount`, `deleteAccount`, `renameAccount`, and `createBank`, `deleteBank` and `setBankMemberPermission` on a `BankingEconomy`) whose provider throws completes exceptionally with that exception, and one whose provider returns no future completes exceptionally with `IllegalStateException`. Neither becomes a result, and neither publishes an event.
+
+## `economy.MutationRequest`
+
+```java
+record MutationRequest(Kind kind, UUID account, @Nullable UUID counterparty, BigDecimal amount,
+        Currency currency, @Nullable UUID operationId, @Nullable UUID actor, @Nullable String reason,
+        Map<String,String> metadata, CallerToken caller)
+
+enum Kind { DEPOSIT, WITHDRAW, SET, TRANSFER }
+```
+
+`account` is the target, or the source of a transfer; `counterparty` is the destination of a transfer; `amount` is a magnitude, or the new balance for `SET`; `operationId` is the idempotency key; `actor` is the initiating player, or null. The record has no factory methods: the canonical constructor enforces the invariants, and a violation throws `IllegalArgumentException` (a null required component, or a null metadata key or value, throws `NullPointerException`):
+
+- `counterparty` is non-null if and only if `kind` is `TRANSFER`.
+- A `TRANSFER` has `account` different from `counterparty` (`transfer source and destination must differ: <uuid>`).
+- `amount` is greater than zero for `DEPOSIT`, `WITHDRAW` and `TRANSFER`, and zero or greater for `SET`.
+- `metadata` is an immutable copy and does not contain `Transaction.NATIVE_TYPE_KEY` (`metadata key conduit.native-type is reserved for provider entries`).
+
+The scale and range of `amount` are not checked by the record; Conduit checks them against the provider's currency.
+
+## `economy.TransactionBuilder`
+
+```java
+TransactionBuilder deposit(UUID, BigDecimal);
+TransactionBuilder withdraw(UUID, BigDecimal);
+TransactionBuilder set(UUID, BigDecimal);
+TransactionBuilder transfer(UUID from, UUID to, BigDecimal);
+TransactionBuilder currency(Currency);         // default: the economy's default currency
+TransactionBuilder reason(String);
+TransactionBuilder metadata(String key, String value);
+TransactionBuilder actor(UUID);
+TransactionBuilder idempotencyKey(UUID operationId);
+CompletableFuture<EconomyResult> execute();    // builds one MutationRequest and calls Economy.execute
+static TransactionBuilder forEconomy(Economy);
+```
+
+The request takes its caller from `CallerToken.current()` when `execute()` runs. `execute()` with no operation configured throws `IllegalStateException`, and so does configuring a second operation. A combination the provider cannot serve answers `Unsupported` or `CurrencyNotSupported`.
+
 ## Extension interfaces (`economy.*`, each `extends Economy`)
 
-- `BankingEconomy`: banks, members, granular `AccountPermission`.
-- `MultiCurrencyEconomy`: `supportedCurrencies`, currency-bearing overloads.
-- `TransactionalEconomy`: history + `*Idempotent` mutations.
-- `LeaderboardEconomy`: `getTopBalances`.
+- `BankingEconomy`: banks, members, granular `AccountPermission`. `@ApiStatus.Experimental`. Bank mutations are not `MutationRequest`s; their interceptor context has a null `request`.
+- `MultiCurrencyEconomy`: `supportedCurrencies`, `accountSupportsCurrency`, currency-bearing overloads of `getBalance`, `deposit`, `withdraw` and `transfer`.
+- `TransactionalEconomy`: `getTransactionHistory`; `findOperation(UUID)` returns `CompletableFuture<Optional<EconomyResult.Success>>` (the stored `Success`, empty when nothing committed, exceptional when the lookup fails); `depositIdempotent`, `withdrawIdempotent` and `transferIdempotent` are default methods that build a keyed request in the default currency and call `execute`.
+- `LeaderboardEconomy`: `getTopBalances(int offset, int limit)`, `getTopBalances(int limit)`, and `getTopBalances(Currency, int offset, int limit)`, whose default ranks the default currency and fails the future with `UnsupportedOperationException` for any other.
 
 See [Extension Interfaces](/docs/extension-interfaces) for full signatures.
 
@@ -69,18 +123,31 @@ See [Extension Interfaces](/docs/extension-interfaces) for full signatures.
 
 ```java
 sealed interface EconomyResult permits Success, InsufficientFunds, AccountNotFound,
-        CurrencyNotSupported, Rejected, ProviderError {
+        CurrencyNotSupported, Rejected, Unsupported, ProviderError, Indeterminate {
     boolean isSuccess();
-    Optional<Success> success();
-    EconomyResult ifSuccess(Consumer<Success>);
+    default boolean isIndeterminate();
+    default Optional<Success> success();
+    default EconomyResult ifSuccess(Consumer<Success>);
+    @Experimental default Optional<BigDecimal> committedBalance();     // present only on Success
+    @Experimental default EconomyResult ifFailure(Consumer<EconomyResult>);   // the six no-effect cases only
+    @Experimental default EconomyResult ifIndeterminate(Consumer<Indeterminate>);
+    @Experimental default String describe();
 }
-record Success(UUID account, Currency currency, BigDecimal newBalance, @Nullable Transaction transaction)
+record Success(UUID account, Currency currency, BigDecimal newBalance, @Nullable Transaction transaction,
+        List<Transaction> entries, @Nullable UUID operationId, boolean replayed)
+    // also Success(account, currency, newBalance, transaction): entries of that one transaction or none
 record InsufficientFunds(BigDecimal balance, BigDecimal requested, Currency currency)
 record AccountNotFound(UUID uuid)
 record CurrencyNotSupported(Currency currency)
-record Rejected(String reason)
-record ProviderError(String message, @Nullable Throwable cause)
+record Rejected(@Nullable String code, String reason)
+    // also Rejected(String reason): null code
+    // INTERCEPTOR_VETO = "interceptor_veto", PROVIDER_RETIRED = "provider_retired", SHUTTING_DOWN = "shutting_down"
+record Unsupported(String feature)              // fixed features: "idempotency", "currency"
+record ProviderError(String message, @Nullable Throwable cause)   // nothing changed
+record Indeterminate(@Nullable UUID operationId, String message, @Nullable Throwable cause)   // may have changed
 ```
+
+In `Success`, `transaction` is null exactly when `entries` is empty, and otherwise equals `entries.get(0)`; the constructor refuses any other combination with `IllegalArgumentException`. A provider's own `Rejected` codes have the form `<provider id>:<code>` in lower case.
 
 ```java
 sealed interface OperationResult permits Success, Failure {
@@ -99,7 +166,7 @@ sealed interface Result<T> permits Success<T>, Failure<T> { /* getOrThrow, getOr
 ```java
 record Balance(UUID owner, Currency currency, BigDecimal amount) { boolean isNegative(); }
 
-interface Currency {
+interface Currency {                            // identified by id(), never by object identity
     String id(); String singularName(); String pluralName(); String symbol();
     int decimalPlaces(); boolean isDefault(); String format(BigDecimal amount);
 }
@@ -109,7 +176,9 @@ record SimpleCurrency(...) implements Currency {
 
 record Transaction(UUID id, TransactionType type, @Nullable UUID actor, UUID target,
         Currency currency, BigDecimal amount, BigDecimal balanceBefore, BigDecimal balanceAfter,
-        @Nullable String reason, Map<String,String> metadata, Instant timestamp)
+        @Nullable String reason, Map<String,String> metadata, Instant timestamp) {
+    static final String NATIVE_TYPE_KEY = "conduit.native-type";   // provider-native entry type
+}
 
 record RankedBalance(int rank, UUID owner, Currency currency, BigDecimal amount)
 record TransactionFilter(@Nullable TransactionType type, @Nullable Currency currency,
@@ -123,13 +192,18 @@ enum AccountPermission { BALANCE, DEPOSIT, WITHDRAW, TRANSFER, OWNER, ALL; boole
 enum AccountEventType { CREATED, DELETED, RENAMED }
 ```
 
+`TRANSFER_OUT` is the debit side and `TRANSFER_IN` the credit side of a transfer. Only a provider writes `NATIVE_TYPE_KEY`, on the entries it returns: the debit leg of an exchange is a `WITHDRAWAL`, the credit leg a `DEPOSIT`, and import and opening entries are `SYSTEM`.
+
 ## Capabilities (`capability.*`)
 
 ```java
-enum Capability { ECONOMY_OFFLINE_PLAYERS, ECONOMY_FRACTIONAL_BALANCES, ECONOMY_PREFLIGHT }
+enum Capability { ECONOMY_OFFLINE_PLAYERS, ECONOMY_FRACTIONAL_BALANCES, ECONOMY_PREFLIGHT,
+        ECONOMY_ATOMIC_TRANSFER }
 interface Capable { Set<Capability> capabilities(); default boolean supports(Capability); }
 @interface RequiresCapability { Capability value(); }
 ```
+
+`ECONOMY_ATOMIC_TRANSFER` (contract 1.1) promises that both legs of a transfer commit in one transaction, so a failed transfer debits nothing.
 
 ## Registry (`registry.*`)
 
@@ -138,10 +212,15 @@ interface ProviderRegistry {
     <T> Optional<T> getProvider(Class<T>);
     <T> T requireProvider(Class<T>);            // throws ProviderNotFoundException
     <T> List<T> getProviders(Class<T>);
+    Optional<Economy> getProvider(String providerId);
     <T> ProviderInfo<T> getProviderInfo(Class<T>);
-    <T> void register(Class<T>, T, Plugin, ServicePriority);
-    <T> void unregister(Class<T>, T);
+    void register(Economy, Plugin, ServicePriority);
+    void unregister(Economy);
+    @Deprecated(since = "0.4.0") <T> void register(Class<T>, T, Plugin, ServicePriority);
+    @Deprecated(since = "0.4.0") <T> void unregister(Class<T>, T);
     <T> void whenProviderAvailable(Class<T>, Consumer<T>);
+    <T extends Economy> void subscribeProvider(Class<T>, Plugin, Consumer<T>);
+    void unsubscribeProvider(Consumer<?>);
     CallerToken registerCaller(Plugin);
     void registerInterceptor(EconomyTransactionInterceptor, Plugin, ServicePriority);
     void unregisterInterceptor(EconomyTransactionInterceptor);
@@ -149,6 +228,13 @@ interface ProviderRegistry {
 record ProviderInfo<T>(Optional<T> activeProvider, List<T> allProviders,
         @Nullable ServicePriority activePriority, @Nullable Plugin activeRegistrant)
 ```
+
+- `getProvider(X.class)` and `requireProvider(X.class)`, for `Economy` or an extension interface, return the handle of the active backend only if that backend implements `X`. `getProviders(X.class)` lists every backend that implements `X`.
+- `getProvider(String)` finds an economy provider by id, active or not.
+- `register(Economy, Plugin, ServicePriority)` throws `IllegalStateException` for a plugin that is not enabled and for an instance or an id that is already registered, and `IllegalArgumentException` for a provider that requires a newer contract. `unregister(Economy)` does nothing for a provider that is not registered.
+- `subscribeProvider`, `registerCaller` and `registerInterceptor` also throw `IllegalStateException` for a plugin that is not enabled (`Plugin <name> is not enabled.`). When a plugin is disabled, Conduit removes its providers, interceptors, provider subscriptions and caller token. A `whenProviderAvailable` consumer has no owner and is not removed; it leaves the registry when it has run.
+- The typed `register` and `unregister` are deprecated for economy providers; the typed `register` throws `IllegalArgumentException` for a provider that is not an instance of the service type.
+- Every economy reference the registry returns is a handle bound to one backend. After its provider unregisters, or its plugin is disabled, the handle is retired: mutations and account calls answer `Rejected(provider_retired)`, and reads fail with `ProviderNotFoundException`.
 
 ## Caller (`caller.CallerToken`)
 
@@ -159,13 +245,14 @@ static <T> T callWith(CallerToken, Callable<T>) throws Exception;
 static CallerToken current();
 static Runnable wrapping(Runnable);
 static Executor propagating(Executor);
-Plugin plugin(); String pluginName(); UUID tokenId();
+@Nullable Plugin plugin();    // null for ANONYMOUS
+String pluginName(); UUID tokenId();
 ```
 
 ## Events (`event.*`)
 
 ```java
-class EconomyTransactionEvent   // async; getTransaction(), getCaller()
+class EconomyTransactionEvent   // async; getTransaction(), getCaller(), getOperationId() (nullable)
 class EconomyAccountEvent       // async; getUuid(), getType()
 class ProviderRegisterEvent<T>  // getService(), getProvider(), getPriority(), getRegistrant()
 class ProviderUnregisterEvent<T>   // getService(), getProvider()
@@ -174,9 +261,14 @@ class ActiveProviderChangeEvent<T> // getService(), getPreviousProvider(), getNe
 @FunctionalInterface interface EconomyTransactionInterceptor {
     boolean intercept(InterceptContext context);
     record InterceptContext(UUID target, BigDecimal amount, TransactionType type,
-            Currency currency, CallerToken caller)
+            Currency currency, CallerToken caller, @Nullable MutationRequest request)
 }
 ```
+
+- Conduit publishes one `EconomyTransactionEvent` per entry of a fresh `Success`. Every event of one operation carries the same `getOperationId()`.
+- `InterceptContext.request` is the whole request, null for a bank mutation. Only Conduit constructs the context. An interceptor that throws vetoes.
+- `ActiveProviderChangeEvent` fires for `Economy` only, once per change of the active backend. Its providers are handles; `getNewProvider()` is null when no provider is left, and `getPreviousProvider()` is retired when its provider has left.
+- `ProviderRegisterEvent` and `ProviderUnregisterEvent` carry the raw provider, and report an economy provider under the service type `Economy`.
 
 See [Events & Interceptors](/docs/events-and-interceptors).
 
@@ -184,6 +276,12 @@ See [Events & Interceptors](/docs/events-and-interceptors).
 
 `ProviderNotFoundException`, `CapabilityNotSupportedException`, `OperationException`, `IdempotencyMismatchException`. All unchecked.
 
+- `IdempotencyMismatchException` (`operationId()`) covers every keyed mutation: the same operation id with a different kind, account, counterparty, currency or amount.
+- `ProviderNotFoundException` (`service()`) is thrown when no provider is registered, and fails a read on a retired handle.
+
 ## Provider support (`economy.support.*`)
 
-`AbstractEconomyProvider` (scaffolding), `IdempotencyStore` (idempotency helper).
+- `AbstractEconomyProvider`: base class of a native provider. Constructor `(String name, Currency defaultCurrency, Set<Capability> capabilities)`; `requiredApiVersion()` returns `"1.1"`; `execute(MutationRequest)` is abstract; the classic and currency mutation methods are final and build one request each; helpers `success`, `insufficient` and `transaction`.
+- `IdempotencyStore`: `@Deprecated(since = "0.4.0", forRemoval = true)`. It keys a result by the pair of account and operation id, while contract 1.1 makes an operation id unique per provider. Use `so.alaz.conduit.testing.IdempotencyStore` from `conduit-test-fixtures` in tests; it is keyed by the operation id alone.
+
+`economy.TransactionContext` is `@Deprecated(since = "0.4.0")`: a provider reads metadata from `MutationRequest.metadata()`. In 0.4.x Conduit still copies metadata bound through it into the request it builds for a convenience method of a handle (the classic mutation methods, the `MultiCurrencyEconomy` overloads and the keyed `*Idempotent` methods). A request built by `TransactionBuilder` or passed to `execute` carries only its own metadata.

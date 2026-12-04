@@ -3,57 +3,179 @@ title: "Provider Guide"
 description: "Implement an economy backend and register it with Conduit."
 ---
 
-This guide is for developers building an economy **backend**: a plugin that stores balances and exposes them through Conduit. If you are adapting an existing economy plugin (EssentialsX, CMI, etc.), read [Building a Bridge](/docs/building-a-bridge) first; it builds on this page.
+This guide is for developers building an economy **backend**: a plugin that stores balances and exposes them through Conduit. If you are adapting an existing economy plugin (EssentialsX, CMI, etc.), read [Building a Bridge](/docs/building-a-bridge) first; it builds on this page. Moving a provider from Conduit 0.3.x is covered in [Upgrading to 0.4](/docs/upgrading-to-0-4).
 
 ## 1. Implement `Economy`
 
-Your provider implements `so.alaz.conduit.api.economy.Economy` (which extends `Capable`). Every storage-touching method returns a `CompletableFuture`.
+Your provider implements `so.alaz.conduit.api.economy.Economy` (which extends `Capable`). Every storage-touching method returns a `CompletableFuture`. Every money mutation other than a bank deposit or withdrawal reaches a provider as one `MutationRequest` through `Economy.execute(MutationRequest)`, and a provider takes one of two styles:
+
+- **Native provider.** Extend `so.alaz.conduit.api.economy.support.AbstractEconomyProvider` and implement `execute(MutationRequest)` and the reads. The classic mutation methods (`deposit`, `withdraw`, `set`, `transfer` and their overloads) are `final` there: each builds one `MutationRequest` and calls `execute` once. That request carries the caller from `CallerToken.current()`, empty metadata, no actor and no operation id.
+- **Classic provider.** Implement the classic mutation methods yourself and inherit the default `Economy.execute`, which routes each request to them. Both first-party bridges work this way.
+
+### Native provider example
 
 ```java
-public final class MyEconomy implements Economy {
+public final class MyEconomy extends AbstractEconomyProvider {
 
-    private final Currency currency =
-        SimpleCurrency.ofDefault("coins", "$", 2);
+    private final Map<UUID, BigDecimal> balances = new HashMap<>();
 
-    @Override public String getName() { return "MyEconomy"; }
-    @Override public Currency defaultCurrency() { return currency; }
-
-    @Override public Set<Capability> capabilities() {
-        return Set.of(Capability.ECONOMY_PREFLIGHT, Capability.ECONOMY_OFFLINE_PLAYERS);
+    public MyEconomy() {
+        super("MyEconomy", SimpleCurrency.ofDefault("coins", "$", 2),
+                Set.of(Capability.ECONOMY_OFFLINE_PLAYERS, Capability.ECONOMY_ATOMIC_TRANSFER));
     }
 
     @Override
-    public CompletableFuture<EconomyResult> deposit(UUID uuid, BigDecimal amount) {
-        return CompletableFuture.supplyAsync(() -> {
-            BigDecimal after = creditInStore(uuid, amount);
-            return new EconomyResult.Success(uuid, currency, after, /* transaction */ null);
-        });
+    public synchronized CompletableFuture<EconomyResult> execute(MutationRequest request) {
+        if (request.operationId() != null) {
+            return CompletableFuture.completedFuture(new EconomyResult.Unsupported("idempotency"));
+        }
+        if (!request.currency().id().equals(defaultCurrency().id())) {
+            return CompletableFuture.completedFuture(new EconomyResult.Unsupported("currency"));
+        }
+        EconomyResult result = switch (request.kind()) {
+            case DEPOSIT -> credit(request);
+            case WITHDRAW -> debit(request);
+            case SET -> overwrite(request);
+            case TRANSFER -> move(request);
+        };
+        return CompletableFuture.completedFuture(result);
     }
 
-    // ... the remaining Economy methods
+    private EconomyResult credit(MutationRequest request) {
+        UUID account = request.account();
+        BigDecimal after = balances.getOrDefault(account, BigDecimal.ZERO).add(request.amount());
+        balances.put(account, after);
+        return success(account, after, entry(request, TransactionType.DEPOSIT, account, after));
+    }
+
+    private EconomyResult debit(MutationRequest request) {
+        UUID account = request.account();
+        BigDecimal before = balances.get(account);
+        if (before == null) {
+            return new EconomyResult.AccountNotFound(account);
+        }
+        if (before.compareTo(request.amount()) < 0) {
+            return insufficient(before, request.amount());
+        }
+        BigDecimal after = before.subtract(request.amount());
+        balances.put(account, after);
+        return success(account, after, entry(request, TransactionType.WITHDRAWAL, account, after));
+    }
+
+    private EconomyResult overwrite(MutationRequest request) {
+        UUID account = request.account();
+        BigDecimal before = balances.getOrDefault(account, BigDecimal.ZERO);
+        BigDecimal after = request.amount();
+        balances.put(account, after);
+        Transaction set = new Transaction(UUID.randomUUID(), TransactionType.ADMIN_SET, request.actor(),
+                account, defaultCurrency(), after.subtract(before).abs(), before, after,
+                request.reason(), request.metadata(), Instant.now());
+        return success(account, after, set);
+    }
+
+    private EconomyResult move(MutationRequest request) {
+        UUID from = request.account();
+        UUID to = request.counterparty();
+        BigDecimal source = balances.get(from);
+        if (source == null) {
+            return new EconomyResult.AccountNotFound(from);
+        }
+        if (source.compareTo(request.amount()) < 0) {
+            return insufficient(source, request.amount());
+        }
+        BigDecimal fromAfter = source.subtract(request.amount());
+        BigDecimal toAfter = balances.getOrDefault(to, BigDecimal.ZERO).add(request.amount());
+        balances.put(from, fromAfter);
+        balances.put(to, toAfter);
+        Transaction out = entry(request, TransactionType.TRANSFER_OUT, from, fromAfter);
+        Transaction in = entry(request, TransactionType.TRANSFER_IN, to, toAfter);
+        return new EconomyResult.Success(from, defaultCurrency(), fromAfter, out, List.of(out, in), null, false);
+    }
+
+    private Transaction entry(MutationRequest request, TransactionType type, UUID target, BigDecimal after) {
+        return transaction(type, target, defaultCurrency(), request.amount(), after,
+                request.actor(), request.reason(), request.metadata());
+    }
+
+    // hasAccount, createAccount, deleteAccount, renameAccount, the accountsWith* queries,
+    // getBalance, canDeposit and canWithdraw follow "Account lifecycle" below.
 }
 ```
+
+The example keeps balances in memory and creates an account on its first credit. `success`, `insufficient` and `transaction` are helpers of `AbstractEconomyProvider` (see section 6). The `ADMIN_SET` entry is built with the `Transaction` constructor, because `transaction(...)` derives the balance before from the entry type and has no derivation for `ADMIN_SET`.
+
+### Classic provider: the default `execute`
+
+A provider that implements the classic mutation methods inherits `Economy.execute`, which:
+
+- completes a request with an `operationId` with `Unsupported("idempotency")` without calling your methods. A `TransactionalEconomy` that serves keyed requests implements `execute` itself.
+- calls `deposit`, `withdraw` or `transfer` for a request in the default currency (compared by `Currency.id()` with `defaultCurrency()`), the overload with a `reason` parameter when the request has a reason, or `set(UUID, BigDecimal)`.
+- calls the currency overload of `deposit`, `withdraw` or `transfer` for a request in another currency on a `MultiCurrencyEconomy`. A `SET` in another currency completes with `Unsupported("set in a non-default currency")`, which is not one of the fixed feature strings.
+- completes a request in another currency on any other provider with `Unsupported("currency")`.
+- drops the metadata, which no classic method takes, and drops the reason on `set` and on the currency overloads, which take none.
+- copies `request.actor()` onto every entry of a returned `Success` whose actor is null, the primary `transaction` included. It never replaces an actor your provider set.
 
 ### What you do and do not implement
 
 You implement the **economy behavior**: storage, balance math, account lifecycle. You do **not** implement amount validation, events, interceptors, or caller attribution. The registry wraps your provider in a **dispatch layer** that adds all of that. Concretely:
 
-- Do **not** re-check for null/negative/zero/scale-overflow amounts. The dispatch boundary already threw `IllegalArgumentException` synchronously before your method is called.
-- Do **not** fire `EconomyTransactionEvent`. The dispatch layer fires it post-commit from your `Success`.
-- Do **not** read `CallerToken` to decide policy. Interceptors handle pre-auth.
-- **Do** refuse a transfer from an account to itself in every `transfer` overload and in `transferIdempotent`: throw `IllegalArgumentException` or resolve to a non-success result, and leave the balance unchanged. The dispatch layer already throws `IllegalArgumentException` for it, but the conformance suite calls your provider directly and checks this case.
+- Do **not** re-check for null/negative/zero/scale-overflow amounts. The dispatch boundary already threw `IllegalArgumentException` synchronously before your method is called. An amount that passes reaches you with at most the currency's decimal places: trailing zeros beyond the scale are removed, so `1.000` on a two-decimal currency arrives as `1.00`. Amounts are never rounded.
+- Do **not** fire `EconomyTransactionEvent`. The dispatch layer fires one event per entry of your fresh `Success`. Return your entries: `DEPOSIT`, `WITHDRAWAL`, `ADMIN_SET` for a set, `TRANSFER_OUT` and `TRANSFER_IN` for a transfer. No entry, no event.
+- Do **not** read `CallerToken` to decide policy. Interceptors handle pre-auth. Read the caller, actor, reason and metadata from the `MutationRequest` (`caller()`, `actor()`, `reason()`, `metadata()`), not from `CallerToken.current()` or `TransactionContext` (deprecated).
+- **Do** refuse a transfer from an account to itself in every `transfer` overload: throw `IllegalArgumentException` or resolve to a non-success result, and leave the balance unchanged. Through Conduit, `MutationRequest` refuses it with `IllegalArgumentException` before `execute` is called, and the final `transfer` methods of `AbstractEconomyProvider` build a request and refuse it the same way. A classic provider must refuse it in its own overloads, because the conformance suite calls your provider directly and checks this case.
 
 This is why the conformance suite (see [Testing & Conformance](/docs/testing-and-conformance)) tests **provider domain behavior**, not amount validation.
 
 ### `requiredApiVersion()`
 
-Override it if you rely on API features newer than `1.0`:
+Return `"1.1"` when you build against Conduit 0.4.0 or later. `AbstractEconomyProvider` already does; the `Economy` default is `"1.0"`.
 
 ```java
-@Override public String requiredApiVersion() { return "1.0"; }
+@Override public String requiredApiVersion() { return "1.1"; }
 ```
 
-The registry refuses to register a provider that requires a newer API than the running runtime (`Conduit.API_VERSION`), failing fast with a clear message rather than breaking at call time.
+The registry compares the major and minor version with `Conduit.runtimeApiVersion()` and ignores the patch. A provider that declares `"1.0"` or `"1.0.0"` keeps registering. A provider that requires a newer contract than the running one is refused with `IllegalArgumentException`:
+
+```
+Economy provider '<name>' requires Conduit API <required> but this runtime provides <runtime>; refusing to register an incompatible provider.
+```
+
+Conduit publishes no `CREATED` account event for a provider that declares `"1.0"`, because a 1.0 provider may answer `Success` from `createAccount` for an account that already exists.
+
+**Enable rule.** On Conduit 0.3.x, a class that references a 1.1 type such as `MutationRequest` can fail to link before `register` is reached. Call `Conduit.runtimeApiVersion()` first in `onEnable`, inside a `try` that catches `LinkageError`, and touch a 1.1 type only after it returns:
+
+```java
+try {
+    Conduit.runtimeApiVersion();
+} catch (LinkageError conduitTooOld) {
+    getLogger().severe("Conduit 0.4.0 or later (contract 1.1) is required; this provider will not register.");
+    getServer().getPluginManager().disablePlugin(this);
+    return;
+}
+```
+
+`Conduit.API_VERSION` cannot replace that call: it is a compile-time constant, so in your plugin it holds the version you compiled against, not the running one.
+
+### Packaging
+
+Exactly one copy of `so.alaz.conduit.api` exists on a server: the one inside the Conduit plugin jar. Depend on `conduit-api` with `compileOnly` only. Never shade, bundle or relocate it, and keep `conduit-api` and `conduit-test-fixtures` off your runtime classpath.
+
+```kotlin
+dependencies {
+    compileOnly("so.alaz.conduit:conduit-api:CONDUIT_VERSION")
+}
+```
+
+Declare Conduit in `paper-plugin.yml`. `join-classpath: true` gives your plugin access to the classes of the Conduit plugin, where the API lives:
+
+```yaml
+dependencies:
+  server:
+    Conduit:
+      load: BEFORE
+      required: true
+      join-classpath: true
+```
 
 ## 2. Return the right `EconomyResult`
 
@@ -61,73 +183,129 @@ Map your outcomes onto the sealed cases. Be honest: do not return `Success` for 
 
 | Situation | Return |
 |---|---|
-| Operation committed | `Success(account, currency, newBalance, transaction?)` |
+| Operation committed | `Success(account, currency, newBalance, transaction, entries, operationId, replayed)` |
 | Not enough funds (withdraw/transfer) | `InsufficientFunds(balance, requested, currency)` |
-| No such account | `AccountNotFound(uuid)` |
+| No such account (for example a debit from an account with no record) | `AccountNotFound(uuid)` |
 | Currency not supported by the account | `CurrencyNotSupported(currency)` |
-| Backend failure (IO, SQL, etc.) | `ProviderError(message, cause)` |
+| The backend refuses the change | `Rejected(code, reason)`, with the code `<provider id>:<code>` in lower case |
+| The provider cannot perform this kind of request | `Unsupported(feature)` |
+| Failure, and nothing changed | `ProviderError(message, cause)` |
+| Failure that may have changed something | `Indeterminate(operationId, message, cause)` |
 
-`transaction` in `Success` may be `null` when the operation is not recorded as a `Transaction` (for example `set()`). `Rejected` is produced by the dispatch layer when an interceptor vetoes; you never return it yourself.
+In `Success`, `transaction` is null exactly when `entries` is empty, and otherwise equals `entries.get(0)`; any other combination throws `IllegalArgumentException`. The four-argument constructor `Success(account, currency, newBalance, transaction)` is kept: it sets `entries` to the one transaction (or none), no operation id and `replayed` false.
+
+A `set` returns an `ADMIN_SET` entry when you can state the balance before and after. `ProviderError` means you know nothing changed; when you do not know, answer `Indeterminate`. Conduit itself answers `Indeterminate` when a mutation of your provider throws, fails its future or returns null; an `IdempotencyMismatchException` fails the future as it is. The fixed feature strings for `Unsupported` are `"idempotency"` and `"currency"`.
+
+<Callout title="Changed in 0.4.0">
+`Success` carries `entries`, `operationId` and `replayed`, and `Rejected`, `Unsupported` and `Indeterminate` are results a provider returns. A `Success` without entries publishes no event.
+</Callout>
+
+### Account lifecycle
+
+These rules bind a provider that declares `"1.1"` or later.
+
+- `hasAccount` is true only for an account with a record. A deleted account kept as a tombstone has no record.
+- A provider may create an account on its first credit if it documents that; otherwise a credit to an account with no record answers `AccountNotFound`. A debit from an account with no record always answers `AccountNotFound`. On a provider that creates on the first credit, `set` creates the account too. A record created by a first credit or a `set` receives the opening balance first.
+- `createAccount` answers `Success` only when this call created the record, and Conduit publishes `CREATED` for that answer alone. An existing record answers `Rejected` with a provider code (the conformance suite expects `<provider id>:account_exists`), and a provider that cannot create accounts answers `Unsupported`. Re-creating a deleted account never grants the opening balance twice. An account created by a first credit or a first `set` gets no account event.
+- A lifecycle `Success` has the account as `account`, the default currency as `currency`, the balance in it at completion as `newBalance` (zero if there is none), a null `transaction`, no `entries` and `replayed` false.
+- `deleteAccount` succeeds only when every balance of the account is zero; otherwise it answers `Rejected` with a provider code. A provider with a non-zero opening balance keeps a tombstone. A provider that cannot delete accounts answers `Unsupported`.
+- `renameAccount` creates nothing: an account with no record answers `AccountNotFound`, and a provider without display names answers `Unsupported`.
+- `accountsWithOwnerOf`, `accountsWithMembershipTo` and `accountsWithAccessTo` answer a set, possibly empty, and never decline. A tombstone is in none of them.
+- `getBalance` for an account with no record reads zero, never the opening balance. A failed read completes the future exceptionally and never reads as zero.
+- A lifecycle call that throws, or returns no future, does not become a result: Conduit completes the caller's future exceptionally with that exception, or with `IllegalStateException` for a missing future, and publishes no account event. The same holds for `createBank`, `deleteBank` and `setBankMemberPermission`.
+
+### Transfers
+
+Declare `Capability.ECONOMY_ATOMIC_TRANSFER` only when both legs of a transfer commit in one transaction, so a failed transfer debits nothing. Without the flag a transfer may be compensated (debit, credit, undo on failure). Answer `ProviderError` only when you know both balances are as they were before; otherwise answer `Indeterminate`.
+
+### Currencies and native entries
+
+Conduit finds the currency of a request by `Currency.id()` in your own definitions, never by object identity, and your definition is authoritative for the scale. A currency id you do not know answers `CurrencyNotSupported` on a multi-currency provider and `Unsupported("currency")` on any other.
+
+To show your own journal entries in history, map each onto a `TransactionType` and write your name for the entry type in its metadata under `conduit.native-type` (`Transaction.NATIVE_TYPE_KEY`): the debit leg of an exchange is a `WITHDRAWAL`, its credit leg a `DEPOSIT`, and import and opening entries are `SYSTEM`. `MockEconomy` writes an opening balance as a `SYSTEM` entry with `conduit.native-type` set to `OPENING`. Only a provider writes this key: a `MutationRequest` whose metadata contains it cannot be constructed.
 
 ## 3. Add structural capabilities via extension interfaces
 
 If your backend supports banks, multiple currencies, history, or leaderboards, implement the matching extension interface **on the same class**. This preserves backend identity: the same instance answers base and extended queries.
 
 ```java
-public final class MyEconomy
+public final class MyEconomy extends AbstractEconomyProvider
         implements TransactionalEconomy, MultiCurrencyEconomy {
     // both extension interfaces, one backend
 }
 ```
 
-Each extension is documented in [Extension Interfaces](/docs/extension-interfaces). Fine-grained, within-interface capabilities are declared in `capabilities()` and checked by consumers via `supports(...)`; see [Capabilities](/docs/capabilities).
+The handle Conduit gives consumers declares each of the four extension interfaces (`BankingEconomy`, `MultiCurrencyEconomy`, `TransactionalEconomy`, `LeaderboardEconomy`) that the instance implements, so while your provider is active, `getProvider(TransactionalEconomy.class)` finds the same backend as `getProvider(Economy.class)`. Each extension is documented in [Extension Interfaces](/docs/extension-interfaces). Fine-grained, within-interface capabilities are declared in `capabilities()` and checked by consumers via `supports(...)`; see [Capabilities](/docs/capabilities).
 
 ## 4. Register your provider
 
-Register once, under your **most-derived** service type, during your plugin's enable. Registration is order-insensitive; consumers using `whenProviderAvailable` will pick you up whenever you register.
+Register the instance last in `onEnable`, after the enable rule, and unregister it first in `onDisable`:
 
 ```java
-@Override
-public void onEnable() {
-    MyEconomy economy = new MyEconomy(/* ... */);
-    Conduit.getRegistry().register(
-        // most-derived type your provider implements
-        TransactionalEconomy.class,
-        economy,
-        this,                       // your Plugin
-        ServicePriority.Normal
-    );
+public final class MyEconomyPlugin extends JavaPlugin {
+
+    private MyEconomy economy;
+
+    @Override
+    public void onEnable() {
+        try {
+            Conduit.runtimeApiVersion();
+        } catch (LinkageError conduitTooOld) {
+            getLogger().severe("Conduit 0.4.0 or later (contract 1.1) is required; this provider will not register.");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+        // Set up storage and the provider here; 1.1 types are safe from this point.
+        this.economy = new MyEconomy();
+        Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
+    }
 }
 ```
 
+Registration is order-insensitive; consumers using `whenProviderAvailable` or `subscribeProvider` pick you up whenever you register.
+
+<Callout title="Changed in 0.4.0">
+An economy provider registers by instance with `register(Economy, Plugin, ServicePriority)` and leaves with `unregister(Economy)`. The typed `register(Class, T, Plugin, ServicePriority)` and `unregister(Class, T)` are `@Deprecated(since = "0.4.0")` for economy providers.
+</Callout>
+
 ### Registration & resolution contract (normative)
 
-1. **Most-derived registration.** Register a provider under the single most-derived type it implements. If it implements several sibling extensions (say `TransactionalEconomy` and `BankingEconomy`) with no common subtype, either declare a composite interface in your own module that extends both, or pick one type to register under. The registry does not guess.
-2. **Hierarchy-walking resolution.** `getProvider(Economy.class)` resolves any provider registered under a subtype. A provider registered as `TransactionalEconomy` is found by queries for both `TransactionalEconomy` and `Economy`.
-3. **Priority tie-break.** When multiple providers satisfy a query, highest `ServicePriority` wins; within equal priority, earliest registration wins. Subtype specificity is **not** a tiebreaker.
-4. **No duplicate-instance registration.** The same instance cannot be registered twice. To expose one backend under several interfaces, implement them all on one class and register under the most-derived type; the hierarchy walk does the rest.
-5. **Swaps fire `ActiveProviderChangeEvent`** per base service key when the active provider for that key changes.
+1. **Registration by instance.** The provider id is `getName()`, compared ignoring case. Registering a second provider with an id that is already registered throws `IllegalStateException` (`An economy provider with id '<id>' is already registered; provider ids are compared ignoring case.`), and registering the same instance twice throws `IllegalStateException` (`Provider instance already registered: <class name>.`). A provider that requires a newer contract throws `IllegalArgumentException`. A plugin that is not enabled cannot register: `register` throws `IllegalStateException` (`Plugin <name> is not enabled.`), for example from `onDisable` or from a task that runs after the plugin is disabled.
+2. **Selection.** The active provider is the one whose id matches the `economy.provider-override` setting, else the one with the highest `ServicePriority`, else the earliest registered.
+3. **Lookup.** `getProvider(X.class)` returns the active backend's handle only if that backend implements `X`. `getProviders(X.class)` lists every provider that implements `X`, in priority order, and `getProvider(String)` finds an economy provider by id.
+4. **Handles and retirement.** After `unregister`, or after your plugin is disabled, the provider's handle is retired: a mutation through it answers `Rejected(provider_retired)` and a read fails with `ProviderNotFoundException`. A call already handed to your provider completes with your provider's answer. When a plugin is disabled without unregistering, Conduit removes its providers itself.
+5. **Active provider changes.** `ActiveProviderChangeEvent` fires for `Economy` only, once per change of the active backend, including when the last provider leaves.
 
 Unregister on disable:
 
 ```java
 @Override
 public void onDisable() {
-    Conduit.getRegistry().unregister(TransactionalEconomy.class, economy);
+    if (economy != null) {
+        Conduit.getRegistry().unregister(economy);
+    }
 }
 ```
 
 ## 5. Threading and async
 
-- Do real IO off the main thread. Return a future that completes when the work is done; do not block inside the method.
+- Conduit calls `execute` synchronously on the submitting thread, after the interceptors. Return a future and do IO elsewhere, unless the host needs its own thread: the EssentialsX bridge applies changes on the server main thread.
 - Be safe for concurrent callers. The conformance suite calls `withdraw` and `transfer` from 8 threads at once and fails if the account is overdrawn or money is created or lost.
 - Bukkit-side work belongs on the main thread (on Folia, the owning region thread; Conduit has not been tested on Folia). Pure storage logic can run on your own executor.
-- If you log `CallerToken.current()`, read it in the synchronous part of your method: once the work runs on another thread it returns `ANONYMOUS`. Never base a decision on it: it is cooperative attribution, not authentication.
-- Idempotent operations (`TransactionalEconomy`) must be safe to retry. See the idempotency contract in [Extension Interfaces](/docs/extension-interfaces); a reusable `IdempotencyStore` helper lives in `so.alaz.conduit.api.economy.support`.
+- Read the caller from `request.caller()`. Never base a decision on it: it is cooperative attribution, not authentication.
+- A `TransactionalEconomy` implements `execute` and `findOperation`, stores each committed keyed result durably in the same transaction that changes the balance, and keeps it across a restart. The transactional suite also requires the operation id you assign to a request without one to be recorded like a supplied one: `findOperation` finds it, and a keyed resubmission under it with the same parameters is a replay. See the idempotency contract in [Extension Interfaces](/docs/extension-interfaces). `so.alaz.conduit.testing.IdempotencyStore` in `conduit-test-fixtures` is a test helper only, and `so.alaz.conduit.api.economy.support.IdempotencyStore` is deprecated for removal.
 
-## 6. Optional: extend `AbstractEconomyProvider`
+## 6. `AbstractEconomyProvider`
 
-`so.alaz.conduit.api.economy.support.AbstractEconomyProvider` provides scaffolding for common provider chores so you implement less boilerplate. Use it if it fits; it is not required.
+`so.alaz.conduit.api.economy.support.AbstractEconomyProvider` is the base class of a native provider:
+
+- Constructor: `AbstractEconomyProvider(String name, Currency defaultCurrency, Set<Capability> capabilities)`. It implements `getName()`, `defaultCurrency()` and `capabilities()` from these values.
+- `requiredApiVersion()` returns `"1.1"`.
+- `execute(MutationRequest)` is abstract.
+- The classic mutation methods of `Economy`, and methods with the signatures of the three `MultiCurrencyEconomy` mutation overloads, are `final`: each builds one `MutationRequest` and calls `execute` once. A subclass that overrides one of them stops compiling, and a subclass compiled against 0.3.x fails to load.
+- Helpers: `success(account, newBalance, transaction)` and `success(account, currency, newBalance, transaction)` build a `Success`; `insufficient(balance, requested)` builds `InsufficientFunds` in the default currency; `transaction(type, target, currency, amount, after, actor, reason, metadata)` builds a `Transaction` and derives the balance before from the type (`after - amount` for a credit, `after + amount` for a debit, `after` for `ADMIN_SET` and `SYSTEM`).
+
+A provider that implements the classic mutation methods itself, such as a bridge, does not extend this class.
 
 ## 7. Prove correctness
 
@@ -141,17 +319,28 @@ class MyEconomyConformanceTest extends AbstractEconomyConformanceTest {
 }
 ```
 
-There are matching base classes for banking, multi-currency, and transactional providers. Green conformance is the bar for a trustworthy provider. Full detail: [Testing & Conformance](/docs/testing-and-conformance).
+There are matching base classes for banking, multi-currency, and transactional providers, and `AbstractAtomicTransferConformanceTest` for a provider that declares `ECONOMY_ATOMIC_TRANSFER`. The suites take hooks for what they cannot do on their own:
+
+- `prepareAccount(Economy, UUID)`: override it when accounts appear another way than through `createAccount`.
+- `openingBalance()`: override it when a new account starts with a balance.
+- `failNextTransferBetweenLegs()`: required by the atomic transfer suite.
+- `restartProvider()` and `failNextLookup()`: optional in the transactional suite; the cases that need them are skipped without them.
+
+The transactional suite also needs `paper-api` on the test runtime classpath. Green conformance is the bar for a trustworthy provider. Full detail: [Testing & Conformance](/docs/testing-and-conformance).
 
 ## Checklist
 
-- [ ] Implements `Economy` (and any extension interfaces on the same class)
-- [ ] `getName()` is stable and unique enough for operators to pin via `provider-override`
-- [ ] `capabilities()` is honest
-- [ ] Returns correct `EconomyResult` cases, including `InsufficientFunds` and `ProviderError`
+- [ ] Extends `AbstractEconomyProvider` and implements `execute`, or implements the classic mutation methods and inherits the default `execute` (with any extension interfaces on the same class)
+- [ ] `requiredApiVersion()` returns `"1.1"`, and `onEnable` calls `Conduit.runtimeApiVersion()` first
+- [ ] `conduit-api` is `compileOnly` and never bundled; `paper-plugin.yml` declares Conduit with `join-classpath: true`
+- [ ] `getName()` is a stable id, unique ignoring case, that operators can pin with `economy.provider-override`
+- [ ] `capabilities()` is honest, `ECONOMY_ATOMIC_TRANSFER` included
+- [ ] Returns entries for every mutation
+- [ ] Answers `Rejected` with `<id>:<code>` for a refusal, `Unsupported` for a request it cannot perform, `ProviderError` only when nothing changed and `Indeterminate` otherwise
+- [ ] Follows the account lifecycle rules
 - [ ] Does **not** re-validate amounts, fire events, or base decisions on caller tokens
 - [ ] Refuses a transfer from an account to itself without changing a balance
 - [ ] Is safe for concurrent callers
-- [ ] Registers under the most-derived type, once, with a sensible `ServicePriority`
-- [ ] Unregisters on disable
-- [ ] Passes the conformance suite
+- [ ] Registers with `register(economy, this, priority)` last in `onEnable` and unregisters with `unregister(economy)` first in `onDisable`
+- [ ] As a `TransactionalEconomy`, stores keyed results durably, records the operation ids it assigns, and implements `findOperation`
+- [ ] Passes the conformance suites that apply

@@ -7,7 +7,7 @@ Conduit never makes you guess what a provider can do, and it never throws `Unsup
 
 ## 1. Structural capabilities (the type system)
 
-Banking, multi-currency, transaction history, and leaderboards are expressed as **extension interfaces**: `BankingEconomy`, `MultiCurrencyEconomy`, `TransactionalEconomy`, `LeaderboardEconomy`. Discovery is by asking the registry:
+Banking, multi-currency, transaction history, and leaderboards are expressed as **extension interfaces**: `BankingEconomy` (`@ApiStatus.Experimental`), `MultiCurrencyEconomy`, `TransactionalEconomy`, `LeaderboardEconomy`. Discovery is by asking the registry:
 
 ```java
 Optional<BankingEconomy> bank = Conduit.getRegistry().getProvider(BankingEconomy.class);
@@ -26,6 +26,8 @@ public enum Capability {
     ECONOMY_OFFLINE_PLAYERS,      // can act on accounts for offline players
     ECONOMY_FRACTIONAL_BALANCES,  // balances support sub-integer precision
     ECONOMY_PREFLIGHT,            // implements canDeposit / canWithdraw
+    @ApiStatus.AvailableSince("1.1.0")
+    ECONOMY_ATOMIC_TRANSFER       // transfer commits both legs or neither
 }
 ```
 
@@ -48,15 +50,37 @@ if (economy.supports(Capability.ECONOMY_PREFLIGHT)) {
 
 The preflight methods `canDeposit` / `canWithdraw` are annotated `@RequiresCapability(Capability.ECONOMY_PREFLIGHT)`. Calling a gated method without the capability is the case `CapabilityNotSupportedException` exists for. So check first.
 
+### `ECONOMY_ATOMIC_TRANSFER`
+
+A provider that declares this flag commits both legs of a `transfer` in one provider transaction or neither, so no partial state is ever observable. Only a provider that declares it promises that a failed transfer debits nothing. The flag does not rule out `Indeterminate`: the commit of an atomic transfer can still have an unknown outcome, and then either both legs landed or neither did.
+
+Without the flag, a provider may compensate a transfer (debit, credit, undo on failure). A failed transfer then answers `ProviderError` only when the provider knows that both balances are unchanged, otherwise `Indeterminate`. A consumer that needs atomicity checks the flag first:
+
+```java
+if (economy.supports(Capability.ECONOMY_ATOMIC_TRANSFER)) {
+    economy.transfer(from, to, amount, "trade").thenAccept(result -> { /* ... */ });
+}
+```
+
+`AbstractAtomicTransferConformanceTest` in `conduit-test-fixtures` checks a provider that declares the flag: a transfer that fails between its legs leaves both balances unchanged.
+
+### Flags and results
+
+A flag gates a method; a result describes a request. On a handle whose provider does not declare `ECONOMY_PREFLIGHT`, `canDeposit` and `canWithdraw` throw `CapabilityNotSupportedException` synchronously. A request that the provider cannot serve as a whole does not throw: it answers `EconomyResult.Unsupported(feature)`, a definite no effect.
+
+- A request with an operation id to a provider that is not a `TransactionalEconomy` answers `Unsupported("idempotency")`.
+- A currency other than the default on a provider that is not multi-currency answers `Unsupported("currency")`.
+- `createAccount`, `deleteAccount` and `renameAccount` answer `Unsupported` on both first-party bridges.
+
 ### What the first-party bridges advertise
 
-| Provider | `ECONOMY_OFFLINE_PLAYERS` | `ECONOMY_FRACTIONAL_BALANCES` | `ECONOMY_PREFLIGHT` |
-|---|---|---|---|
-| EssentialsX bridge | yes | yes | yes |
-| PlayerPoints bridge | yes | no | no |
-| `bridge-template` | yes | yes | no |
+| Provider | `ECONOMY_OFFLINE_PLAYERS` | `ECONOMY_FRACTIONAL_BALANCES` | `ECONOMY_PREFLIGHT` | `ECONOMY_ATOMIC_TRANSFER` |
+|---|---|---|---|---|
+| EssentialsX bridge | yes | yes | yes | no |
+| PlayerPoints bridge | yes | no | no | no |
+| `bridge-template` | yes | yes | no | no |
 
-The PlayerPoints bridge leaves out `ECONOMY_PREFLIGHT` because any plugin can cancel a PlayerPoints change, and a veto cannot be known ahead of time. With it active, `canDeposit` and `canWithdraw` throw `CapabilityNotSupportedException`. Neither bridge implements an extension interface.
+The PlayerPoints bridge leaves out `ECONOMY_PREFLIGHT` because any plugin can cancel a PlayerPoints change, and a veto cannot be known ahead of time. With it active, `canDeposit` and `canWithdraw` throw `CapabilityNotSupportedException`. Neither bridge declares `ECONOMY_ATOMIC_TRANSFER`: their transfers are compensated, not atomic. Neither bridge implements an extension interface.
 
 ## Deciding which kind a feature is
 
@@ -77,4 +101,5 @@ Mixing the two is the "dual-surface" pattern Conduit was designed to eliminate. 
 
 - For structural features, branch on `getProvider(Extension.class)` presence and degrade gracefully (hide the UI, disable the command).
 - For fine-grained features, call `supports(...)` before the gated method.
+- Handle `EconomyResult.Unsupported` like any other known no-effect result.
 - Treat absence as normal, not exceptional. The whole point is that "not supported" is a first-class, queryable state.

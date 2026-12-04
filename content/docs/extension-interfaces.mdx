@@ -18,14 +18,19 @@ Conduit.getRegistry().getProvider(BankingEconomy.class)
 
 ## Implementing an extension (provider side)
 
-Implement it on the **same class** as your base economy and register under the most-derived type. To expose more than one extension, implement them all on one class. If they are siblings with no common subtype, declare a composite interface in your own module:
+Implement every extension your backend supports on the **same class** as your base economy, and register the instance:
 
 ```java
-// In your module, your responsibility, not Conduit's.
-public interface MyFullEconomy extends TransactionalEconomy, BankingEconomy {}
+public final class MyEconomy extends AbstractEconomyProvider
+        implements TransactionalEconomy, BankingEconomy {
+    // ...
+}
+
+// in onEnable
+Conduit.getRegistry().register(economy, this, ServicePriority.Normal);
 ```
 
-Register `MyFullEconomy.class` and the hierarchy walk resolves all of `Economy`, `TransactionalEconomy`, `BankingEconomy`, and `MyFullEconomy` to your one instance.
+The handle the registry returns declares `Economy` and every extension interface the instance implements, so `getProvider(TransactionalEconomy.class)` and an `instanceof` check on the handle both work. The registry reads the extensions from the instance, so no composite interface is needed.
 
 ---
 
@@ -53,6 +58,10 @@ CompletableFuture<Set<AccountPermission>> getBankMemberPermissions(String bank, 
 
 `AccountPermission` is granular: `BALANCE`, `DEPOSIT`, `WITHDRAW`, `TRANSFER`, `OWNER`, `ALL`. `OWNER` implies all non-`ALL` permissions; `ALL` is shorthand for everything. Use `permission.includes(other)` to test coverage.
 
+<Callout type="warn" title="Experimental">
+`BankingEconomy` is `@ApiStatus.Experimental` and carries a weaker policy guarantee than the other mutations. `bankDeposit` and `bankWithdraw` are not expressed as a `MutationRequest`. They run the interceptors with one context whose `request` is null, so a policy plugin sees no actor, metadata or operation id, and no idempotency key exists for them. The amount is checked against the default currency. A veto, or an interceptor that throws, answers `Rejected(interceptor_veto)`. A banking provider that throws from `bankDeposit` or `bankWithdraw`, fails its future, or returns a null future or a null result is answered with `Indeterminate`. A provider that throws from `createBank`, `deleteBank` or `setBankMemberPermission` fails the returned future with that exception, and one that returns no future fails it with `IllegalStateException`. On a retired handle, `bankDeposit`, `bankWithdraw`, `createBank` and `deleteBank` answer `Rejected(provider_retired)`, and `setBankMemberPermission` answers `OperationResult.Failure`. A bank event is published only for an entry the provider returns.
+</Callout>
+
 ---
 
 ## `MultiCurrencyEconomy`
@@ -72,6 +81,10 @@ CompletableFuture<EconomyResult> transfer(UUID from, UUID to, BigDecimal amount,
 
 **Unsupported currency (normative):** if an account does not support the requested currency, the operation resolves to `EconomyResult.CurrencyNotSupported`. For `transfer`, this applies symmetrically: if either side lacks the currency, the future resolves to `CurrencyNotSupported` and the source is not debited.
 
+**Currency resolution:** through Conduit, a request's currency is resolved by `Currency.id()` against the provider's `defaultCurrency()` and `supportedCurrencies()`. The provider's own `Currency` is then used for the amount check and passed to the provider, so a `Currency` built by a consumer with the same id and a different `decimalPlaces()` changes nothing. An id the provider does not know answers `CurrencyNotSupported`. On a provider that is not multi-currency, a currency other than the default (through the builder or `execute`) answers `Unsupported("currency")`.
+
+**Transfers:** a currency transfer is atomic only on a provider that declares `ECONOMY_ATOMIC_TRANSFER` (see [Capabilities](/docs/capabilities#economy_atomic_transfer)).
+
 **Self-transfer:** `from` and `to` must be different accounts. Through Conduit, `transfer(from, to, amount, currency)` with `from` equal to `to` throws `IllegalArgumentException` synchronously and no balance changes.
 
 ---
@@ -84,22 +97,72 @@ An append-only ledger: history queries and idempotent, exactly-once mutations. D
 CompletableFuture<List<Transaction>> getTransactionHistory(UUID uuid, int limit);
 CompletableFuture<List<Transaction>> getTransactionHistory(UUID uuid, TransactionFilter filter);
 
-CompletableFuture<EconomyResult> depositIdempotent(UUID uuid, BigDecimal amount, UUID operationId);
-CompletableFuture<EconomyResult> withdrawIdempotent(UUID uuid, BigDecimal amount, UUID operationId);
-CompletableFuture<EconomyResult> transferIdempotent(UUID from, UUID to, BigDecimal amount, UUID operationId);
+@ApiStatus.AvailableSince("1.1.0")
+CompletableFuture<Optional<EconomyResult.Success>> findOperation(UUID operationId);
+
+// Default methods: each builds a keyed MutationRequest and calls execute.
+default CompletableFuture<EconomyResult> depositIdempotent(UUID uuid, BigDecimal amount, UUID operationId);
+default CompletableFuture<EconomyResult> withdrawIdempotent(UUID uuid, BigDecimal amount, UUID operationId);
+default CompletableFuture<EconomyResult> transferIdempotent(UUID from, UUID to, BigDecimal amount, UUID operationId);
 ```
 
 `TransactionFilter(type?, currency?, after?, before?, limit)` filters history; `TransactionFilter.recent(limit)` is the common case.
 
+A keyed mutation is a `MutationRequest` with an `operationId`. It can come from any route: the `*Idempotent` methods, `TransactionBuilder.idempotencyKey(...)`, or a request passed to `execute`. The `*Idempotent` methods build the request in the default currency, with the caller from `CallerToken.current()`, no actor, no reason, and no metadata of their own. Through a handle, metadata bound through the deprecated `TransactionContext` is copied into the request, as for the classic methods. Only a `TransactionalEconomy` serves keyed requests: Conduit answers a keyed request to any other provider with `Unsupported("idempotency")` without calling it.
+
+A `TransactionalEconomy` implements `execute` and `findOperation` itself. With the inherited default `execute`, every keyed request answers `Unsupported("idempotency")`.
+
 ### Idempotency contract (normative)
 
-1. **Uniqueness scope is per-account.** `operationId` is unique within the primary account: `uuid` for deposit/withdraw, `from` for transfer. A fresh `UUID.randomUUID()` satisfies this trivially.
-2. **Same id + same parameters returns the original result** verbatim (same `newBalance`, same `Transaction`). The operation is not re-executed and the ledger is not appended twice.
-3. **Same id + different parameters throws.** The returned future fails with `IdempotencyMismatchException`. This is a corruption-detection path, not undefined behavior.
+1. **Scope.** An `operationId` is unique per provider. One id names one logical operation and is reused only to retry that operation. The same id on another account is a mismatch. The caller is not part of the key.
+2. **Fingerprint.** Two submissions of one id have the same fingerprint when their kind, account, counterparty, currency id and amount are equal. Amounts are compared with `compareTo` after their trailing zeros are removed. Reason, metadata, actor and caller are not part of the fingerprint.
+3. **Conflict.** The same id with a different fingerprint has no effect: the future completes exceptionally with `IdempotencyMismatchException`, decided before any mutation, also when the submissions race.
+4. **Replay.** The same id with the same fingerprint after a commit returns the stored `Success` with `replayed()` true. It executes nothing, appends nothing and consumes no limit, and Conduit publishes no event for it.
+5. **What is stored.** Committed results only, in the same provider transaction as the balance change. A refused submission (a known no-effect result) is not stored and does not consume the id, so it can commit on a later submission. `ProviderError` and `Indeterminate` are never stored or replayed. Concurrent submissions of one id execute at most once.
+6. **Retention.** A stored result survives a restart. The provider documents its retention horizon; after that horizon a reused id may execute again.
+7. **Results.** Every `Success` and `Indeterminate` that the provider returns for a mutation carries a non-null operation id: the request's when it has one, otherwise one the provider assigns. Every `Success` of a keyed request, and every present result of `findOperation`, carries entries from which all five fingerprint components can be read: both entries of a transfer, the `ADMIN_SET` entry of a set, and the one entry of a deposit or withdrawal.
+8. **Result access.** Holding the id is the only condition for reading a stored result. Another plugin that resubmits the same fingerprint under the same id receives the stored result, and no money moves.
 
-Parameter equality is computed over intrinsic arguments: `amount` (compared with `compareTo`, not `equals`), `uuid`/`from`/`to`, and `currency` where applicable. `reason` and metadata are descriptive, not part of the key. The `so.alaz.conduit.api.economy.support.IdempotencyStore` helper implements this for you.
+`findOperation(operationId)` is a read: no interceptor runs, and it changes nothing. It completes with the stored `Success`, marked `replayed`, when the operation committed; with an empty `Optional` when nothing committed under the id at the time of the lookup (work still queued may commit later); and exceptionally when the lookup fails or cannot be conclusive. A failed lookup never completes empty.
 
-`transferIdempotent` with `from` equal to `to` is refused on the first call and on every replay of the same `operationId`: through Conduit it throws `IllegalArgumentException` synchronously, and no balance changes.
+`so.alaz.conduit.api.economy.support.IdempotencyStore` is deprecated for removal. Its replacement, `so.alaz.conduit.testing.IdempotencyStore` in `conduit-test-fixtures`, is an in-memory test helper; a provider stores its results durably, in the transaction that changes the balance.
+
+`transferIdempotent` with `from` equal to `to` is refused on the first call and on every replay of the same `operationId`: through Conduit it throws `IllegalArgumentException` synchronously while the request is built, with the message `transfer source and destination must differ: <uuid>`, and no balance changes.
+
+### After `Indeterminate`
+
+After an `Indeterminate`, resubmit the same request with the same operation id. If the first attempt committed, the answer is its stored `Success` with `replayed()` set, and no money moves again. `findOperation` answers the same question without resubmitting. Conduit never retries a mutation.
+
+```java
+// One id per logical action, stored with the order.
+UUID operationId = UUID.nameUUIDFromBytes(("shop:order:" + orderId).getBytes(StandardCharsets.UTF_8));
+
+tx.transaction()
+    .withdraw(playerId, price)
+    .idempotencyKey(operationId)
+    .reason("order " + orderId)
+    .execute()
+    .thenAccept(result -> {
+        switch (result) {
+            case EconomyResult.Success s       -> fulfil(orderId);      // committed now, or the first attempt had
+            case EconomyResult.Indeterminate i -> keepPending(orderId); // still unknown: resubmit later with the same id
+            default                            -> cancel(orderId);      // known no effect
+        }
+    });
+```
+
+Cancelling on a no-effect answer is safe once the first attempt's future has completed. While the first attempt may still be running in the provider, keep the order pending. On a provider that is not a `TransactionalEconomy` there is no safe automatic recovery: keep the action pending and report it.
+
+### Interceptor vetoes on keyed requests
+
+Interceptors run on every submission, a resubmission of a committed operation id included. When an interceptor vetoes a keyed request, Conduit calls `findOperation` with its id before it answers, and the provider is not asked to execute:
+
+- a committed operation with the same kind, account, counterparty, currency and amount: its stored `Success`, as a replay with no event;
+- a committed operation with different values: the future fails with `IdempotencyMismatchException`;
+- nothing committed: `Rejected(interceptor_veto)`;
+- a lookup that fails, or a stored result whose parameters cannot be read: `Indeterminate`, carrying the operation id.
+
+A veto therefore never reports "no effect" for money that was committed. See [Events & Interceptors](/docs/events-and-interceptors).
 
 Idempotency makes safe retries possible across network failures and crashes: the foundation for reliable cross-server transfers and crash-safe payouts.
 
@@ -112,23 +175,31 @@ Top balances, for `/baltop`-style features.
 ```java
 CompletableFuture<List<RankedBalance>> getTopBalances(int offset, int limit);
 default CompletableFuture<List<RankedBalance>> getTopBalances(int limit); // offset 0
+
+@ApiStatus.AvailableSince("1.1.0")
+default CompletableFuture<List<RankedBalance>> getTopBalances(Currency currency, int offset, int limit);
 ```
 
 `RankedBalance(rank, owner, currency, amount)` carries a 1-based `rank`. Implement this only if your backend can produce ordered balances efficiently; consumers should fall back gracefully when it is absent (for example, hide the leaderboard command).
+
+The currency overload ranks the default currency, matched by `Currency.id()`, through `getTopBalances(offset, limit)`, and fails the future with `UnsupportedOperationException` for any other currency. A provider that ranks other currencies overrides it. Through a handle, the currency is resolved by id against the provider first, and an id the provider does not know fails the future with `UnsupportedOperationException` without calling the provider.
 
 ---
 
 ## The `TransactionBuilder`
 
-Every `Economy` exposes a fluent builder via the default `transaction()` method, for composing an operation with a reason, metadata, and (on multi-currency providers) a currency:
+Every `Economy` exposes a fluent builder via the default `transaction()` method. Configure exactly one operation (`deposit`, `withdraw`, `set(UUID, BigDecimal)` or `transfer`) and combine it freely with `currency(Currency)`, `reason`, `metadata`, `actor(UUID)` and `idempotencyKey(UUID)`. `execute()` builds one `MutationRequest`, with the caller from `CallerToken.current()`, and submits it through `execute` of the bound economy:
 
 ```java
 economy.transaction()
     .deposit(uuid, new BigDecimal("50.00"))
+    .actor(admin.getUniqueId())             // the player on whose behalf it runs
     .reason("quest reward")
     .metadata("quest_id", "dragon-slayer")
-    .currency(gems)          // only valid on a MultiCurrencyEconomy handle
-    .execute();              // CompletableFuture<EconomyResult>
+    .idempotencyKey(rewardId)               // served by a TransactionalEconomy
+    .execute();                             // CompletableFuture<EconomyResult>
 ```
 
-If you call `.currency(...)` on a handle that is not a `MultiCurrencyEconomy`, the builder fails fast with a clear `IllegalStateException` rather than a confusing `UnsupportedOperationException`.
+Without `currency(...)` the request is in the economy's default currency. A combination the provider cannot serve does not throw; it answers a result: `Unsupported("idempotency")` for a key on a provider that is not a `TransactionalEconomy`, `Unsupported("currency")` for another currency on a provider that is not multi-currency, and `CurrencyNotSupported` for a currency id that a multi-currency provider does not know.
+
+The builder throws `IllegalStateException` only for a wrong number of operations. `execute()` with none configured throws `No operation configured on TransactionBuilder; call withdraw/deposit/set/transfer first`, and a second operation method on a builder that already has one throws `TransactionBuilder already has a configured operation: <kind>` at that call. `execute()` throws `IllegalArgumentException` for a null, zero or negative amount (a negative one for `set`), a transfer to the same account, and metadata that holds the reserved key `conduit.native-type`. On a handle it also throws `IllegalArgumentException` for an amount above the ceiling or beyond the currency's scale, once the handle, idempotency and currency checks have passed.

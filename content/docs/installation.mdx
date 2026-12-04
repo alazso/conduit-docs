@@ -37,6 +37,8 @@ Each [GitHub release](https://github.com/alazso/conduit/releases) from 0.3.5 on 
 
 A bridge is its own plugin jar. It declares Conduit and the plugin it bridges as required dependencies in its `paper-plugin.yml`. Install a bridge only for an economy plugin you already run. A release also carries `conduit-api-CONDUIT_VERSION.jar`, two javadoc jars and two javadoc zips, which are for developers and do not go in `plugins/`.
 
+Update Conduit and the bridges together. A 0.4.0 bridge needs Conduit 0.4.0 or later: on Conduit 0.3.x it logs one line, for example `Conduit 0.4.0 or later (contract 1.1) is required; the Conduit EssentialsX bridge will not register.`, and disables itself.
+
 ## Steps
 
 1. Download `conduit-CONDUIT_VERSION.jar` from the release page.
@@ -44,7 +46,7 @@ A bridge is its own plugin jar. It declares Conduit and the plugin it bridges as
 3. Install at least one economy provider. If you run EssentialsX, add `conduit-bridge-essentialsx-CONDUIT_VERSION.jar`. If you run PlayerPoints, add `conduit-bridge-playerpoints-CONDUIT_VERSION.jar`. The bridged plugin itself must be in `plugins/` too.
 4. Start the server once to generate `plugins/Conduit/config.yml`.
 5. (Optional) Edit the config, then restart the server. See [Configuration](/docs/configuration).
-6. Run `/conduit info` (permission `conduit.admin`). It prints `Active economy: EssentialsX` or `Active economy: PlayerPoints` when the bridge registered, and `Active economy: none` when no provider is present.
+6. Run `/conduit info` (permission `conduit.admin`). It prints `Active economy: EssentialsX` or `Active economy: PlayerPoints` when the bridge registered, and `Active economy: none` when no provider is present. When `economy.provider-override` names no registered provider, it also prints `Provider override '<name>' matches no registered provider`.
 
 ## Bridges
 
@@ -53,24 +55,36 @@ A bridge is its own plugin jar. It declares Conduit and the plugin it bridges as
 `conduit-bridge-essentialsx-CONDUIT_VERSION.jar` is built against EssentialsX 2.21.2 and registers a provider named `EssentialsX`.
 
 - **Currency.** One currency. It always reports two fractional digits, whatever the EssentialsX currency format is set to.
-- **`max-money`.** A deposit, a `set` or a transfer credit that would take a balance above the EssentialsX `max-money` setting is refused, and the balance stays as it was.
-- **No negative balances.** A withdrawal or transfer larger than the balance is refused with insufficient funds, whatever `min-money` is set to.
-- **Transfers.** A transfer is a debit followed by a credit. If the credit fails the bridge writes the old balance back, so a transfer is compensated, not atomic.
-- **Changes made outside the bridge.** The bridge reads a balance, then writes the new balance as an absolute value, on an async thread. A change that EssentialsX itself or a Vault plugin makes to the same balance between that read and that write is overwritten, and a transfer that writes the old balance back also undoes such a change. Changes made through the bridge do not overwrite each other: it handles one change per account at a time.
-- **Accounts.** EssentialsX creates an account when a player first joins. The bridge cannot create, delete or rename an EssentialsX account. A balance read for an unknown account is zero.
+- **Threads.** Balance changes run on the server main thread, where EssentialsX applies its own changes (`/pay`, `/eco`, and plugins that call EssentialsX from that thread). A change through the bridge therefore never lands between the read and the write of a change made there, nor the other way round. Balance reads run on an async thread. The bridge handles one change per account at a time. A change that another plugin makes from a different thread can still land between a read and a write of the bridge.
+- **Listeners.** A listener of the EssentialsX balance event can change the balance that EssentialsX writes, so the bridge reads every balance back after it writes it. A deposit, a withdrawal, a leg of a transfer or a debit written back whose balance reads back other than requested, or cannot be read back, answers `Indeterminate`, and the bridge leaves the balances as they are. A `set` reports the balance it reads back.
+- **`max-money`.** A deposit, a `set` or a transfer credit that would take a balance above the EssentialsX `max-money` setting answers `Rejected` with the code `essentialsx:max_money`, and the balance stays as it was. A transfer whose credit would go above `max-money` is refused before anything is written.
+- **No negative balances.** A withdrawal or transfer larger than the balance answers `InsufficientFunds`: the bridge never takes a balance below zero, whatever `min-money` is set to. A deposit or a `set` that EssentialsX refuses for `min-money`, or for a negative balance without the `essentials.eco.loan` permission, answers `Rejected` with `essentialsx:min_money`.
+- **Failures.** A host setting the bridge cannot read answers `ProviderError`, and the balances stay as they were. A write that EssentialsX fails after it may have applied it answers `Indeterminate`.
+- **Transfers.** A transfer is compensated, not atomic. The bridge writes the debit, then reads the recipient's balance and writes the credit. When the recipient's balance cannot be read, the credit fails before anything was written, or a read shows the recipient's balance unchanged, the bridge writes the debit back and reads it back. When the source's balance reads as it was before the transfer, the transfer answers `ProviderError`, or `AccountNotFound` when EssentialsX has no user for the recipient; when it reads otherwise or cannot be read, `Indeterminate`. When the credit may have been written, the debit is kept and the transfer answers `Indeterminate`. When writing the debit back fails, the transfer answers `Indeterminate` and the source may be short by the amount.
+- **Accounts.** EssentialsX creates an account when a player first joins, and the bridge never creates one. `createAccount`, `deleteAccount` and `renameAccount` answer `Unsupported` without calling EssentialsX. Any change to a UUID that EssentialsX does not know, a credit or a `set` included, answers `AccountNotFound`. A balance read for an unknown account is zero.
 - **Pre-flight.** `canDeposit` answers `false` for an unknown account, for an amount that would take the balance above `max-money`, and when the balance would still be below zero after the deposit.
-- **`disable-eco`.** With `disable-eco: true` in the EssentialsX config the bridge logs an error and does not register. If the setting is turned on later by an EssentialsX reload, the bridge stays the active provider: a deposit or a `set` answers `ProviderError` and leaves the balance unchanged until the setting is turned off again.
+- **`disable-eco`.** With `disable-eco: true` in the EssentialsX config the bridge does not register at startup: it logs the error `The EssentialsX economy is disabled (disable-eco: true); the Conduit EssentialsX bridge will not register.` and disables itself. If the setting is turned on later by an EssentialsX reload, the bridge stays the active provider: every balance reads as zero, and a deposit or a `set` answers `Rejected` with `essentialsx:economy_disabled` and leaves the balance unchanged until the setting is turned off again.
+- **Shutdown.** When the bridge is disabled, it runs the balance changes still waiting for the main thread before it stops, so every change it accepted completes. A change that cannot start after that answers `Rejected` with `shutting_down` and changes nothing.
+
+Known limit: a change requested through the bridge on the main thread by a `LOWEST` listener of the EssentialsX balance event registered before the bridge's own, or by a `MONITOR` listener registered after it, runs at once, and EssentialsX then writes over it the balance it computed before the event.
 
 ### PlayerPoints bridge
 
 `conduit-bridge-playerpoints-CONDUIT_VERSION.jar` is built against PlayerPoints 3.3.3 and registers a provider named `PlayerPoints`.
 
-- **Currency.** One whole-number currency. Amounts go up to 2147483647; a larger amount is refused.
-- **No pre-flight checks.** The bridge does not advertise `ECONOMY_PREFLIGHT`, because another plugin can cancel a PlayerPoints change and that cannot be known ahead of time. `canDeposit` and `canWithdraw` throw `CapabilityNotSupportedException` with this provider, so a consumer plugin has to attempt the withdrawal and read the result.
-- **Accounts.** Every UUID has an account with PlayerPoints. The bridge cannot delete or rename one.
-- **Failed reads.** PlayerPoints 3.3.3 logs a failed database read and answers 0 points. The bridge cannot tell that from a real zero, so it reports a zero balance.
+- **Currency.** One whole-number currency. Amounts and balances go up to 2147483647. A larger amount, and a deposit or transfer that would take the balance it credits above 2147483647, answers `Rejected` with `playerpoints:out_of_range` before PlayerPoints is called. A PlayerPoints command or another plugin that changes the balance between that check and the call can still make PlayerPoints refuse the credit: a deposit then answers `playerpoints:give_refused`, and a transfer follows the `pay` rule under **Transfers**.
+- **Refusals.** Any plugin can cancel a PlayerPoints change. A refused deposit, withdrawal or `set` answers `Rejected` with `playerpoints:give_refused`, `playerpoints:take_refused` or `playerpoints:set_refused`, and the points stay as they were.
+- **Failures.** A deposit, withdrawal or `set` that PlayerPoints fails with an exception may have been applied and answers `Indeterminate`.
+- **Set.** A `set` reads the balance after the write and reports that value, not the requested one.
+- **Listeners.** A listener of the PlayerPoints change event can change the amount PlayerPoints applies without cancelling the change. The bridge reads the balance after a deposit, a withdrawal or a `pay`. When it is not the balance before plus or minus the amount (for a transfer, the source's balance), the change answers `Indeterminate` and no event fires; the bridge leaves the points as they are. A change made outside the bridge between the change and that read has the same effect.
+- **Transfers.** A transfer uses PlayerPoints' own `pay`. The bridge reads both balances before `pay`. When `pay` answers `false`, the bridge reads both again: both unchanged answers `ProviderError`, anything else, or a read that fails, answers `Indeterminate`. A `pay` that throws answers `Indeterminate`. A completed transfer returns the `TRANSFER_IN` entry only when the recipient's balance rose by exactly the amount; otherwise a change made outside the bridge landed in between, the transfer returns the `TRANSFER_OUT` entry alone, and no `TRANSFER_IN` event fires.
+- **No pre-flight checks.** The bridge does not advertise `ECONOMY_PREFLIGHT`, because another plugin can cancel a PlayerPoints change and that cannot be known ahead of time. `canDeposit` and `canWithdraw` through Conduit throw `CapabilityNotSupportedException` with this provider, so a consumer plugin has to attempt the withdrawal and read the result.
+- **Accounts.** Every UUID has an account with PlayerPoints, so `hasAccount` is always `true`. `createAccount`, `deleteAccount` and `renameAccount` answer `Unsupported` without calling PlayerPoints. The bridge never resets the points of an account.
+- **Failed reads.** PlayerPoints 3.3.3 logs a failed database read and answers 0 points. The bridge cannot tell that from a real zero, so it reports a zero balance, and a withdrawal then answers `InsufficientFunds`. For the same reason, a failed read after a refused `pay`, for a recipient who held 0, looks unchanged, and the transfer answers `ProviderError`.
 
-Both bridges refuse a transfer from an account to itself.
+Known limit: the bridge orders its own changes with per-account locks. PlayerPoints commands and other plugins change points without those locks.
+
+Both bridges refuse a transfer from an account to itself. Neither bridge declares `ECONOMY_ATOMIC_TRANSFER`: a transfer answers `ProviderError` only when the bridge knows both balances are as they were before, apart from the PlayerPoints failed read under **Failed reads**, and `Indeterminate` otherwise. Both bridges return the entries of each change they make, and Conduit publishes one event per entry.
 
 ## Folia
 
@@ -84,13 +98,15 @@ No part of Conduit has been run on a Folia server. The `folia-supported` flag in
 
 ## Load order
 
-Conduit uses `paper-plugin.yml`. It declares PlaceholderAPI as an optional dependency, and each bridge declares Conduit and its bridged plugin as required dependencies that load before it. You do **not** need to manually tune load order for bridges. Provider registration in Conduit is order-insensitive: a bridge can register before or after consumer plugins enable, and consumers that use `whenProviderAvailable(...)` will still resolve it. This eliminates the classic Vault `onEnable` race.
+Conduit uses `paper-plugin.yml`. It declares PlaceholderAPI as an optional dependency, and each bridge declares Conduit and its bridged plugin as required dependencies that load before it. Each bridge also declares Conduit with `join-classpath: true`, which gives it access to the API classes inside the Conduit jar. You do **not** need to manually tune load order for bridges. Provider registration in Conduit is order-insensitive: a bridge can register before or after consumer plugins enable, and consumers that use `Conduit.subscribeProvider(...)` or `whenProviderAvailable(...)` still resolve it. This eliminates the classic Vault `onEnable` race.
 
 ## Multiple providers
 
-If more than one economy provider is installed, Conduit selects the **highest-priority** registration. Both bridges register at normal priority. You can force a specific one with the `economy.provider-override` config key (see [Configuration](/docs/configuration)) or list the registered providers with `/conduit economy providers`, which marks the active one with `*`.
+If more than one economy provider is installed, exactly one is active: the provider whose id matches the `economy.provider-override` config key, ignoring case; otherwise the registration with the **highest priority**; otherwise the earliest registration. Both bridges register at normal priority, so with both installed and no override, the bridge that registers first is active. An override that matches no registered provider is shown by `/conduit info` and logged as a warning (see [Configuration](/docs/configuration)). List the registered providers with `/conduit economy providers`, which marks the active one with `*`.
 
 ## Updating
+
+Before updating from 0.3.x, read [Upgrading from 0.3.x to 0.4.0](/docs/upgrading-to-0-4), update Conduit and every bridge together, and check that your other economy plugins support Conduit 0.4.0.
 
 Conduit can check GitHub Releases on startup and log an advisory if a newer version exists. This is controlled by `update-checker.enabled` in the config and performs a single async request at startup, not a per-join HTTP call.
 
