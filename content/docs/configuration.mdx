@@ -48,7 +48,7 @@ The name of the economy provider to force active, regardless of registration pri
 
 - Leave empty (`""`) for automatic selection (highest `ServicePriority`, then earliest registration).
 - Set to a provider name (for example `"EssentialsX"`) to pin it. At startup Conduit logs `Economy provider override active: '<name>'.`
-- While no registered provider has that id, Conduit selects automatically and logs a warning: `The economy provider override '<name>' matches no registered provider; '<id>' is active by priority.` It is logged once per override value, and only while at least one economy provider is registered. `/conduit info` shows `Provider override '<name>' matches no registered provider` while the override matches none. Check the result with `/conduit economy providers`, which marks the active provider with `*`.
+- While no registered provider has that id, Conduit selects automatically and logs a warning: `The economy provider override '<name>' matches no registered provider; '<id>' is active by priority.` It is logged once per override value, and only while at least one economy provider is registered. Conduit starts checking once every plugin has enabled, so an override that names a provider which enables after another one is not reported, and it logs nothing while the server stops. `/conduit info` shows `Provider override '<name>' matches no registered provider` while the override matches none. Check the result with `/conduit economy providers`, which marks the active provider with `*`.
 
 This is the operator-facing equivalent of the registry's override mechanism. It is the right tool when two providers are installed and you want a specific one to win.
 

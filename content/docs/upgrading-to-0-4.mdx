@@ -25,7 +25,7 @@ A plugin that calls Conduit and was compiled against 0.3.x still loads, but it c
 
 ### Provider override
 
-When `economy.provider-override` in `config.yml` names no registered provider, `/conduit info` shows the line `Provider override '<name>' matches no registered provider`, and Conduit logs a warning that names the provider active by priority instead. The active provider is then chosen by priority, as before.
+When `economy.provider-override` in `config.yml` names no registered provider, `/conduit info` shows the line `Provider override '<name>' matches no registered provider`, and once every plugin has enabled, Conduit logs a warning that names the provider active by priority instead. The active provider is then chosen by priority, as before.
 
 ### Metrics
 
@@ -33,7 +33,7 @@ With `metrics.enabled` missing from `config.yml`, metrics are on, as in the ship
 
 ### PlaceholderAPI
 
-The balance placeholders show only a balance read from the current provider: after a provider change, a cached value from the old provider is no longer shown. With no provider, or after Conduit has shut down, `%conduit_balance%` and `%conduit_balance_formatted%` show `...`, where 0.3.x showed `0` and an empty string. The expansion is unregistered when Conduit disables.
+The balance placeholders show only a balance read from the current provider: after a provider change, a cached value from the old provider is no longer shown. With no provider, `%conduit_balance%` and `%conduit_balance_formatted%` show `...`, where 0.3.x showed `0` and an empty string. After Conduit has shut down they also show `...`; the 0.3.x expansion stayed registered, and a request to it failed with `IllegalStateException`. The expansion is unregistered when Conduit disables.
 
 ### Disabled plugins
 
@@ -52,13 +52,14 @@ EssentialsX bridge:
 - A deposit, a `set` or a transfer credit above `max-money` answers `Rejected` with `essentialsx:max_money`. A deposit or a `set` that EssentialsX refuses for `min-money` answers `Rejected` with `essentialsx:min_money`. A write while the EssentialsX economy is disabled answers `Rejected` with `essentialsx:economy_disabled`. A write for a UUID that EssentialsX has no user for answers `AccountNotFound`.
 - Balance changes run on the server main thread, where EssentialsX applies its own changes, so a `/pay` or `/eco` change made there between a read and a write of the bridge is no longer overwritten. Reads run on an async thread.
 - The bridge reads every balance back after it writes it. A deposit, a withdrawal or a leg of a transfer whose balance reads back other than requested, or cannot be read back, answers `Indeterminate`, and a `set` reports the balance it reads back.
-- When the credit of a transfer may have been written, the debit is kept and the transfer answers `Indeterminate`. When writing the debit back fails, the transfer answers `Indeterminate`, where 0.3.x answered `ProviderError` naming the shortfall. A completed transfer returns both its `TRANSFER_OUT` and its `TRANSFER_IN` entry.
+- When the credit of a transfer may have been written, the debit is kept and the transfer answers `Indeterminate`. When writing the debit back fails, the transfer answers `Indeterminate`, where 0.3.x answered `ProviderError` naming the shortfall. A debit written back is read back; when it reads other than before the transfer, or cannot be read, the transfer answers `Indeterminate` instead of `ProviderError` or `AccountNotFound`. When the recipient's balance cannot be read after the debit is written, the debit is written back. A completed transfer returns both its `TRANSFER_OUT` and its `TRANSFER_IN` entry.
 - When the bridge is disabled, the balance changes still waiting for the main thread run before it stops. A change that cannot start after that answers `Rejected` with `shutting_down` and changes nothing.
 
 PlayerPoints bridge:
 
-- A deposit, withdrawal or `set` that PlayerPoints refuses answers `Rejected` with `playerpoints:give_refused`, `playerpoints:take_refused` or `playerpoints:set_refused`. An amount above 2147483647 answers `Rejected` with `playerpoints:out_of_range`.
+- A deposit, withdrawal or `set` that PlayerPoints refuses answers `Rejected` with `playerpoints:give_refused`, `playerpoints:take_refused` or `playerpoints:set_refused`. An amount above 2147483647, or a deposit or transfer that would take the balance it credits above 2147483647, answers `Rejected` with `playerpoints:out_of_range` before PlayerPoints is called. 0.3.x answered `ProviderError` for all of them.
 - A deposit, withdrawal or `set` that PlayerPoints fails with an exception answers `Indeterminate`.
+- A deposit, a withdrawal or a transfer whose balance read after the change is not the balance before plus or minus the amount (for a transfer, the source's balance) answers `Indeterminate`, and no event fires. A listener of the PlayerPoints change event that changes the amount, or a change made outside the bridge in between, causes this. 0.3.x answered `Success` with an entry for the requested amount.
 - When `pay` answers `false`, the bridge reads both balances again and answers `ProviderError` only when both are unchanged, otherwise `Indeterminate`. A `pay` that throws answers `Indeterminate`. A completed transfer returns the `TRANSFER_IN` entry as well when the recipient's balance after `pay` is its balance before plus the amount.
 - A `set` reports the balance it reads after the write, not the requested amount.
 
@@ -203,6 +204,8 @@ public final class RewardPlugin extends JavaPlugin {
 - An interceptor that throws vetoes the operation exactly as `false` does. Conduit logs the exception with the plugin that registered the interceptor, and the caller gets `Rejected(interceptor_veto)`. In 0.3.x the exception reached the caller.
 - Events are asynchronous Bukkit events, delivered at most once and published from the completion of the mutation's future. The thread that completes the future is the provider's. A listener or a `thenAccept` callback must not block, and hops to a region or entity thread before it touches the world.
 - An event that Conduit fails to publish after a committed change is logged, and the future completes with the provider's result. In 0.3.x the future failed although the money had moved.
+- A caller that cancels, completes or times out the future of a mutation, a bank mutation or an account call does not stop the events of the provider's later answer. In 0.3.x the other listeners missed the `EconomyTransactionEvent` or the account event of a change that had committed.
+- A `whenProviderAvailable` consumer that throws is logged, and does not make `register` fail or stop the consumers after it. A provider event that fails to publish does not make `register` fail either. In 0.3.x both made `register` fail.
 - Conduit sees only the mutations that enter through a handle. A provider's own operations, such as EssentialsX `/eco`, the PlayerPoints commands, or a provider's exchange, import or opening balance, run no interceptor and fire no Conduit event.
 
 ### Amounts and currencies
@@ -248,7 +251,7 @@ public void onEnable() {
 }
 ```
 
-`Conduit.API_VERSION` cannot replace that call: it is a compile-time constant, so in your plugin it holds the version you compiled against. [Building a Bridge](/docs/building-a-bridge) describes the full packaging and enable rule.
+`Conduit.API_VERSION` cannot replace that call: it is a compile-time constant, so in your plugin it holds the version you compiled against. The [Provider Guide](/docs/provider-guide#requiredapiversion) describes the full packaging and enable rule.
 
 ## Provider authors
 
@@ -271,8 +274,9 @@ public void onEnable() {
 - In `AbstractEconomyConformanceTest`, `deleteAccount_removes_the_account` is now `deleteAccount_at_zero_removes_the_account_or_is_Unsupported`, `renameAccount_succeeds` is now `renameAccount_of_a_record_succeeds_or_is_Unsupported`, and `fresh_account_has_zero_balance` compares with `openingBalance()`.
 - `AbstractEconomyConformanceTest` has two hooks: `prepareAccount(Economy, UUID)` makes an account exist before a case uses it, for a provider whose accounts appear another way than through `createAccount`, and `openingBalance()` states the balance of a new account. New cases cover entries, exact amounts and the account lifecycle. A case that needs something the provider declines is skipped through a JUnit assumption.
 - In `AbstractTransactionalEconomyConformanceTest`, `same_operationId_on_different_accounts_executes_independently` is now `same_id_on_a_different_account_is_a_mismatch`. The suite needs `paper-api` on the test runtime classpath. Its hooks `restartProvider()` and `failNextLookup()` reopen the provider over the same storage and make the next `findOperation` fail; the cases that need a hook are skipped when it is not available.
+- In `AbstractBankingEconomyConformanceTest`, `deleting_a_nonexistent_bank_does_not_throw` requires `Rejected` with a code that starts with the provider id. In 0.3.x it required `ProviderError`.
 - `AbstractAtomicTransferConformanceTest` is new, for providers that declare `ECONOMY_ATOMIC_TRANSFER`. The provider's test supplies `failNextTransferBetweenLegs()`.
-- `MockEconomy` serves every mutation through `execute` and declares `ECONOMY_ATOMIC_TRANSFER` by default. `createAccount` for an existing account answers `Rejected` with `mockeconomy:account_exists`, `deleteAccount` with a balance answers `Rejected` with `mockeconomy:balance_not_zero`, and a debit from an account with no record answers `AccountNotFound`. It has `findOperation`, `failNextTransferBetweenLegs()`, `failNextLookup()`, `Builder.openingBalance(BigDecimal)` and the constant `MockEconomy.OPENING`.
+- `MockEconomy` serves every mutation through `execute` and declares `ECONOMY_ATOMIC_TRANSFER` by default. `createAccount` for an existing account answers `Rejected` with `mockeconomy:account_exists`, `deleteAccount` with a balance answers `Rejected` with `mockeconomy:balance_not_zero`, and a debit from an account with no record answers `AccountNotFound`. `createBank` for an existing bank answers `Rejected` with `mockeconomy:bank_exists`, and `deleteBank`, `bankDeposit` and `bankWithdraw` for a bank that does not exist answer `Rejected` with `mockeconomy:no_such_bank`; in 0.3.x they answered `ProviderError`. A deleted account leaves a tombstone. Every mutation `Success` carries an operation id, a `set` records an `ADMIN_SET` entry, a keyed transfer returns both entries, and the opening balance is written to history as a `SYSTEM` entry with `conduit.native-type` set to `OPENING`. It has `findOperation`, `failNextTransferBetweenLegs()`, `failNextLookup()`, `Builder.openingBalance(BigDecimal)` and the constant `MockEconomy.OPENING`.
 
 [Testing & Conformance](/docs/testing-and-conformance) describes the suites.
 
@@ -280,7 +284,7 @@ public void onEnable() {
 
 - `ProviderRegistry.register(Class, T, Plugin, ServicePriority)` and `ProviderRegistry.unregister(Class, T)` for economy providers. Use `register(Economy, Plugin, ServicePriority)` and `unregister(Economy)`.
 - `TransactionContext`. A provider reads metadata from `MutationRequest.metadata()`, and a plugin attaches it with `TransactionBuilder.metadata(...)`. In 0.4.x Conduit still copies metadata bound through `TransactionContext` into the request it builds for a convenience call.
-- `so.alaz.conduit.api.economy.support.IdempotencyStore`, for removal. Use `so.alaz.conduit.testing.IdempotencyStore` from `conduit-test-fixtures`.
+- `so.alaz.conduit.api.economy.support.IdempotencyStore`, for removal. Use `so.alaz.conduit.testing.IdempotencyStore` from `conduit-test-fixtures`. In 0.4.0 the deprecated class reserves the key before it runs the operation, so concurrent submissions of one id execute once and a submission with a conflicting fingerprint fails with `IdempotencyMismatchException` without running. It stores only a `Success`, so a refused or failed submission can be retried under the same id, and it returns a replay as a copy with `replayed` set. In 0.3.x it stored every result and returned the stored instance.
 
 ## Removed
 

@@ -157,7 +157,7 @@ assertThat(economy.getBalance(playerUuid).join().amount())
 Builder options:
 
 - `name(String)`: the provider id, `MockEconomy` by default.
-- `withCurrency(String id, String symbol, int decimalPlaces)` or `withCurrency(Currency)`: the first currency added is the default.
+- `withCurrency(String id, String symbol, int decimalPlaces)` or `withCurrency(Currency)`: the first currency added is the default, unless a later `withCurrency(Currency)` passes a currency whose `isDefault()` is true, which then becomes the default.
 - `withAccount(UUID, BigDecimal)`: an account with a starting balance.
 - `openingBalance(BigDecimal)`: the balance of an account the economy creates; zero by default, and a negative value throws `IllegalArgumentException`.
 - `withCapabilities(Set<Capability>)`: replaces the default capabilities. Restrict them to test your graceful-degradation paths.
@@ -168,7 +168,7 @@ What `MockEconomy` does:
 - Serves every mutation through `execute`. Futures are already complete when returned. Safe for concurrent callers: every operation runs under one monitor.
 - Declares `ECONOMY_OFFLINE_PLAYERS`, `ECONOMY_FRACTIONAL_BALANCES`, `ECONOMY_PREFLIGHT` and `ECONOMY_ATOMIC_TRANSFER` by default.
 - Gives every mutation `Success` an operation id, records an `ADMIN_SET` entry for a `set`, and returns both entries of a transfer. Implements `findOperation`.
-- Answers `createAccount` for an existing account with `Rejected` (`mockeconomy:account_exists`) and `deleteAccount` with a balance with `Rejected` (`mockeconomy:balance_not_zero`); the prefix is the lower-case provider id. A deleted account leaves a tombstone.
+- Answers `createAccount` for an existing account with `Rejected` (`mockeconomy:account_exists`) and `deleteAccount` with a balance with `Rejected` (`mockeconomy:balance_not_zero`). Answers `createBank` for an existing bank with `Rejected` (`mockeconomy:bank_exists`), and `deleteBank`, `bankDeposit` and `bankWithdraw` for a bank that does not exist with `Rejected` (`mockeconomy:no_such_bank`). The prefix of each code is the lower-case provider id. A deleted account leaves a tombstone.
 - Writes a non-zero opening balance to history as a `SYSTEM` entry with `conduit.native-type` set to `OPENING` (`MockEconomy.OPENING`).
 - Has test hooks: `failNextTransferBetweenLegs()` makes the next transfer fail between its legs, and `failNextLookup()` makes the next `findOperation` fail.
 

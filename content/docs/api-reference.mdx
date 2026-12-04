@@ -16,7 +16,7 @@ A condensed map of `conduit-api`. This is a quick reference, not a substitute fo
 | `getEconomy()` | `Economy` | throws `ProviderNotFoundException` if none |
 | `findEconomy()` | `Optional<Economy>` | empty if none |
 | `whenProviderAvailable(Class<T>, Consumer<T>)` | `void` | order-insensitive; runs once, and the handle it receives is never replaced (it is retired after its backend leaves) |
-| `subscribeProvider(Class<T extends Economy>, Plugin, Consumer<T>)` | `void` | runs now if a provider is present and again after every change of the active provider; removed when the plugin is disabled |
+| `subscribeProvider(Class<T extends Economy>, Plugin, Consumer<T>)` | `void` | runs now if a provider is present and again after every change of the active provider; not called when the last provider leaves or when the new active backend does not implement the service, and the handle it holds then keeps serving its backend until that backend leaves; removed when the plugin is disabled |
 | `deposit` / `withdraw` (account, amount, reason) | `CompletableFuture<EconomyResult>` | `@ApiStatus.Experimental`; account is `UUID` or `OfflinePlayer`, amount is `BigDecimal` or `long`; completed `ProviderError` if no provider |
 | `transfer` (from, to, amount, reason) | `CompletableFuture<EconomyResult>` | `@ApiStatus.Experimental`; same overloads and no-provider result as `deposit` |
 | `balance(UUID)` / `balance(OfflinePlayer)` | `CompletableFuture<Balance>` | `@ApiStatus.Experimental`; fails with `ProviderNotFoundException` if no provider |

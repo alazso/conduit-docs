@@ -61,7 +61,7 @@ When the operation completes, the command replies with the operation, which is t
 - `Failed (<result type>): <operation>` for any other answer, for example `Failed (InsufficientFunds): take Steve`.
 - `Operation failed: <message>` when the operation fails with an exception.
 
-With no provider registered, every economy subcommand except `providers` replies `No active economy provider.`, and `providers` replies `No economy providers registered.` While Conduit is not initialised, every subcommand replies `Conduit is not ready (reloading or disabled).`
+A `give`, `take`, `set`, `pay` or `balance` with missing arguments replies with its usage line, for example `Usage: /conduit economy give <player|uuid> <amount>`, and an unknown economy subcommand replies `Usage: /conduit economy <info|providers|balance|give|take|set|pay>`. With no provider registered, `/conduit economy`, `/conduit economy info`, and `balance`, `give`, `take`, `set` and `pay` with complete arguments reply `No active economy provider.`, and `providers` replies `No economy providers registered.` While Conduit is not initialised, every subcommand replies `Conduit is not ready (reloading or disabled).`
 
 ## Permissions
 

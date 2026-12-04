@@ -101,7 +101,7 @@ A bridge that lies about capabilities turns "graceful degradation" into runtime 
 
 Declare `ECONOMY_ATOMIC_TRANSFER` only if the host commits both legs of a transfer in one transaction. Prefer the backend's native transfer if it has one. Without it, a bridge compensates: it debits, credits, and undoes the debit when the credit fails. A compensating bridge answers `ProviderError` only when it knows both balances are as they were before; otherwise it answers `Indeterminate`.
 
-The EssentialsX bridge compensates and does not declare the flag. It writes the debit, then reads the recipient's balance and writes the credit. When the recipient's balance cannot be read, the credit fails before anything was written, or a read shows the recipient's balance unchanged, the bridge writes the debit back and answers `ProviderError` (`AccountNotFound` when EssentialsX has no user for the recipient). When the credit may have been written, the bridge keeps the debit and answers `Indeterminate`. When writing the debit back fails, the transfer answers `Indeterminate` and the source may be short by the amount.
+The EssentialsX bridge compensates and does not declare the flag. It writes the debit, then reads the recipient's balance and writes the credit. When the recipient's balance cannot be read, the credit fails before anything was written, or a read shows the recipient's balance unchanged, the bridge writes the debit back and reads it back. When the restored balance reads as before the transfer it answers `ProviderError` (`AccountNotFound` when EssentialsX has no user for the recipient); when it reads otherwise or cannot be read, `Indeterminate`. When the credit may have been written, the bridge keeps the debit and answers `Indeterminate`. When writing the debit back fails, the transfer answers `Indeterminate` and the source may be short by the amount.
 
 ### Self-transfer
 
@@ -152,7 +152,7 @@ public final class FooBridgePlugin extends JavaPlugin {
 }
 ```
 
-`Conduit.runtimeApiVersion()` does not exist on Conduit 0.3.x, so the guard disables the bridge there before it touches a 1.1 type; the [Provider Guide](/docs/provider-guide) explains the enable rule.
+`Conduit.runtimeApiVersion()` does not exist on Conduit 0.3.x, so the guard disables the bridge there before it touches a 1.1 type. The [Provider Guide](/docs/provider-guide#requiredapiversion) describes the full packaging and enable rule.
 
 After `unregister` returns, Conduit retires the provider's handle: a consumer that still holds it gets `Rejected(provider_retired)` for a mutation and a failed future for a read, and a call already handed to your bridge completes with your bridge's answer. When a plugin is disabled without unregistering, Conduit removes its providers itself.
 

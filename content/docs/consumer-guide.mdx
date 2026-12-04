@@ -72,7 +72,7 @@ public final class RewardPlugin extends JavaPlugin {
 }
 ```
 
-- The consumer runs now if a provider is registered, and again after every change of the active provider.
+- The consumer runs now if a provider is registered, and again after every change of the active provider. It is not called when the new active backend does not implement the subscribed service; the handle it holds keeps serving its backend until that backend leaves.
 - Calls to one consumer run one at a time, in the order of the changes, on a thread inside a registry call or a plugin disable. The consumer must not block and must not assume the server thread, so it only stores the handle in a `volatile` field.
 - The subscription ends when your plugin is disabled, or when you call `Conduit.getRegistry().unsubscribeProvider(consumer)`. No `onDisable` code is needed.
 - When the last provider leaves, the consumer is not called. The stored handle then answers `Rejected(provider_retired)` until a new provider registers and the subscription delivers its handle.
@@ -90,7 +90,7 @@ try {
 Conduit.subscribeProvider(Economy.class, this, handle -> this.economy = handle);
 ```
 
-[Building a Bridge](/docs/building-a-bridge) describes this enable rule in full.
+The [Provider Guide](/docs/provider-guide#requiredapiversion) describes the full packaging and enable rule.
 
 ### One-time actions
 
@@ -173,7 +173,7 @@ economy.deposit(playerUuid, new BigDecimal("100.00"), "daily reward")
 ```
 
 - `Rejected.code()` is machine-readable and may be null. Conduit's own codes are `interceptor_veto` (an interceptor refused or threw), `provider_retired` (the handle is retired) and `shutting_down` (refused before any work started because the runtime or the provider is shutting down). A provider's own codes have the form `<provider id>:<code>` in lower case, for example `essentialsx:max_money`.
-- `Unsupported.feature()` is `idempotency` for a request with an operation id to a provider that is not a `TransactionalEconomy`, `currency` for a currency the provider does not serve, or another description.
+- `Unsupported.feature()` is `idempotency` for a request with an operation id to a provider that is not a `TransactionalEconomy`, `currency` for a currency other than the default on a provider that is not a `MultiCurrencyEconomy` (a multi-currency provider answers `CurrencyNotSupported` instead), or another description.
 - `ProviderError` always means that nothing changed.
 
 <Callout title="Changed in 0.4.0">

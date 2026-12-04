@@ -71,7 +71,7 @@ description: "Definitions of Conduit terms."
 
 **`ServicePriority`**: Bukkit's priority enum. Unless `economy.provider-override` names a registered provider, the economy provider with the highest priority is active; earliest registration breaks equal-priority ties. Interceptors also run in descending priority.
 
-**`subscribeProvider`**: `Conduit.subscribeProvider(Class, Plugin, Consumer)` keeps a consumer supplied with the current handle: it runs now when a provider is registered, and again after every change of the active provider. The subscription ends when the plugin is disabled, or with `ProviderRegistry.unsubscribeProvider`.
+**`subscribeProvider`**: `Conduit.subscribeProvider(Class, Plugin, Consumer)` keeps a consumer supplied with the current handle: it runs now when a provider is registered, and again after every change of the active provider. It is not called when the last provider leaves or when the new active backend does not implement the service. The subscription ends when the plugin is disabled, or with `ProviderRegistry.unsubscribeProvider`.
 
 **`Transaction`**: The immutable record of a completed money movement: id, type, actor, target, currency, amount, balances before/after, reason, metadata, timestamp.
 
