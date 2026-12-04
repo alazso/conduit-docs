@@ -3,23 +3,27 @@ title: "Caller Identity"
 description: "Attribute operations to the calling plugin with CallerToken."
 ---
 
-Conduit attributes every economy operation to the plugin that initiated it. This replaces Vault's honor-system `String pluginName` parameter (spoofable, unattributable) with a real, bound identity that propagates through async work.
+Conduit attributes each economy operation to the plugin that binds a `CallerToken` around the call. The dispatch layer reads the bound token when you call an economy method and hands it to interceptors (`InterceptContext.caller()`) and to the transaction event (`EconomyTransactionEvent.getCaller()`). Instead of passing a `String pluginName` parameter with each economy call, you bind a token once around the call site.
+
+<Callout type="warn" title="Attribution, not authentication">
+A `CallerToken` is cooperative attribution. It is not proof of which plugin made a call. `registerCaller` accepts any `Plugin` object, so a plugin can register another plugin's object, and `CallerToken.create(plugin, name)` is public (marked `@ApiStatus.Internal`), so a plugin can mint a token under any name. A plugin that binds nothing shows up as `CallerToken.ANONYMOUS`. Treat the name as a label that well-behaved plugins set, and never base a security or permission decision on it.
+</Callout>
 
 ## Why it matters
 
-- **Audit:** `EconomyTransactionEvent.caller()` tells analytics and logs which plugin moved the money.
-- **Abuse detection:** a rogue plugin draining accounts is identifiable.
-- **Metering:** per-plugin economy usage becomes measurable.
+- **Audit:** `EconomyTransactionEvent.getCaller()` tells analytics and logs which plugin the call was attributed to.
+- **Investigation:** when plugins bind their tokens, unexpected money movement can be traced to the plugin that reported making the call. A plugin that binds no token, or another plugin's name, is not traced this way.
+- **Metering:** per-plugin economy usage becomes measurable for plugins that bind a token.
 
 ## Getting a token
 
-Each plugin obtains a token **once**, at startup, tied to its identity:
+Each plugin obtains a token **once**, at startup, tied to its `Plugin` object:
 
 ```java
 CallerToken token = Conduit.getRegistry().registerCaller(this); // this = your Plugin
 ```
 
-`registerCaller` is idempotent: calling it again returns the same logical token for your plugin.
+`registerCaller` is idempotent: calling it again with the same `Plugin` object returns the same token.
 
 ## Binding a token at the call site
 
@@ -34,33 +38,42 @@ CompletableFuture<EconomyResult> future =
     CallerToken.callWith(token, () -> economy.deposit(uuid, amount, "shop sale"));
 ```
 
+`callWith` declares `throws Exception`, so call it inside a `try` block or from a method that declares it.
+
 `current()` reads the bound token anywhere up the stack, returning `CallerToken.ANONYMOUS` if nothing is bound:
 
 ```java
 CallerToken who = CallerToken.current();  // ANONYMOUS if unbound
 ```
 
-## How propagation works
+## How binding works
 
-`CallerToken` is built on Java 25 `ScopedValue`. It propagates into async work **only through scope-aware dispatch**. Conduit's internal executor is scope-aware, so framework-dispatched continuations carry the token correctly.
+`CallerToken` is built on Java 25 `ScopedValue`. A token is bound only on the thread that runs `runWith` or `callWith`, and only until that call returns. The dispatch layer reads the token synchronously, at the moment you call the economy method, so the interceptors and the transaction event of that operation carry your token even though the provider finishes the work on another thread.
+
+Code that runs later or on another thread is outside the binding and sees `CallerToken.ANONYMOUS`. Conduit has no scope-aware executor of its own, so this includes:
+
+- a `thenApply`, `thenAccept` or `thenCompose` continuation that runs on the thread that completes the future,
+- a task on your own executor (`thenApplyAsync(fn, myExecutor)`),
+- a scheduler callback.
+
+This only matters when that later code makes another economy call that you want attributed:
 
 ```java
-// Token propagates: continuation runs on Conduit's executor.
-future.thenApply(fn);
+CallerToken.runWith(token, () ->
+    economy.withdraw(buyer, price, "shop purchase")      // attributed: called inside runWith
+        .thenAccept(result ->
+            economy.deposit(seller, price, "shop sale"))); // usually ANONYMOUS: runs when the future completes
 ```
 
-```java
-// Token does NOT propagate: you hopped to your own executor.
-future.thenApplyAsync(fn, myOwnExecutor);   // current() == ANONYMOUS on myOwnExecutor
-```
-
-If you must continue on an external executor and want attribution preserved, rebind manually or wrap the executor:
+To keep attribution, rebind inside the continuation, or capture the token in a wrapped executor or task:
 
 ```java
 // Option A: rebind inside the continuation
-future.thenApplyAsync(v -> CallerToken.callWith(token, () -> fn.apply(v)), myExecutor);
+future.thenAccept(result ->
+    CallerToken.runWith(token, () -> economy.deposit(seller, price, "shop sale")));
 
-// Option B: wrap the executor / runnable so the token rides along
+// Option B: wrap the executor or the task while the token is bound.
+// Both capture CallerToken.current() at the moment they are called.
 Executor propagating = CallerToken.propagating(myExecutor);
 Runnable carried = CallerToken.wrapping(() -> doWork());
 ```
@@ -73,13 +86,13 @@ A plugin that never binds a token is not broken: its operations are attributed t
 
 ```java
 token.plugin();      // the Plugin, or null for ANONYMOUS
-token.pluginName();  // "anonymous" for ANONYMOUS, else your plugin name
-token.tokenId();     // a stable UUID for this token
+token.pluginName();  // "anonymous" for ANONYMOUS, else the name the token was created with
+token.tokenId();     // a random UUID fixed for this token
 ```
 
 ## Guidance
 
 - Call `registerCaller(this)` once in `onEnable`, store the token.
 - Wrap your economy calls in `runWith`/`callWith`.
-- Watch executor boundaries: rebind when you leave Conduit's executor.
-- Providers and interceptors should **read** `current()` for attribution and logging, not for policy decisions that belong in interceptors.
+- Rebind before an economy call that runs in a continuation, on another executor or in a scheduler callback.
+- Use the caller for attribution, logging and metering. Make policy decisions in interceptors from data you trust, not from the caller's name.

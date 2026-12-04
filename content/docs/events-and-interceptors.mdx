@@ -5,37 +5,51 @@ description: "Post-commit events and pre-authorization interceptors."
 
 Vault's most glaring omission was that nothing could react to money moving. Conduit fixes this with two distinct mechanisms that you must not confuse:
 
-- **Events** tell you something **already happened**. Post-commit, non-cancellable, safe across async.
+- **Events** tell you something **already happened**. Post-commit, non-cancellable, asynchronous.
 - **Interceptors** let you **block something before it happens**. Pre-authorization, synchronous, can veto.
 
 ## Events (post-commit, non-cancellable)
 
-Economy events fire on the server thread **after** the `CompletableFuture` completes and the change is committed. By the time a handler runs, the transaction has happened. They are ordinary Bukkit events.
+`EconomyTransactionEvent` and `EconomyAccountEvent` are **asynchronous** Bukkit events (`isAsynchronous()` returns `true`). Conduit publishes each one on Paper's async scheduler **after** the provider's `CompletableFuture` completes with a success, so a handler runs on an async worker thread, never on the main thread. By the time a handler runs, the provider has reported the change as done.
+
+- **No ordering guarantee.** Each event is handed to the async scheduler on its own, so two events can reach handlers in a different order from the operations that caused them. The two events of one transfer can also arrive in either order.
+- **No Bukkit API calls on the handler thread.** Before you send a message, touch a world, an entity or an inventory, schedule that work onto the main thread (or the region or entity thread).
+- **Thread-safe handlers.** Several handlers can run at the same time on different async threads.
 
 ### `EconomyTransactionEvent`
 
 ```java
 @EventHandler
 public void onTransaction(EconomyTransactionEvent event) {
-    Transaction txn = event.transaction();  // full immutable record
-    CallerToken caller = event.caller();    // which plugin initiated it
+    Transaction txn = event.getTransaction();  // full immutable record
+    CallerToken caller = event.getCaller();    // the token bound when the call was made
     // analytics, audit logging, quest progress, achievements, Discord feed...
 }
 ```
 
 `Transaction` carries everything: `id`, `type`, `actor`, `target`, `currency`, `amount`, `balanceBefore`, `balanceAfter`, `reason`, `metadata`, `timestamp`. The `metadata` map is economy-scoped audit tags (for example `shop_id`, `item_id`) that consumers can attach via the `TransactionBuilder`.
 
+Which operations publish it:
+
+- `deposit` and `withdraw` (including their `MultiCurrencyEconomy` overloads), `bankDeposit` and `bankWithdraw`: one event on success.
+- `transfer` (including the `MultiCurrencyEconomy` overload): two events on success, `TRANSFER_OUT` for the source and `TRANSFER_IN` for the recipient. The recipient's `balanceAfter` comes from a balance read made after the transfer; if that read fails, only the `TRANSFER_OUT` event fires.
+- `set`: one event only when the provider's `Success` carries a `Transaction`. When it carries `null`, no event fires.
+- `depositIdempotent`, `withdrawIdempotent` and `transferIdempotent`: no event. Read their results through `getTransactionHistory`.
+
+When the provider's `Success` carries no `Transaction`, Conduit builds one from the result, with `actor` set to `null`.
+
 ### `EconomyAccountEvent`
 
 ```java
 @EventHandler
 public void onAccount(EconomyAccountEvent event) {
-    UUID uuid = event.uuid();
-    AccountEventType type = event.type();   // CREATED, DELETED or RENAMED
+    UUID uuid = event.getUuid();
+    AccountEventType type = event.getType();   // CREATED, DELETED or RENAMED
 }
 ```
 
-- `CREATED` fires when `createAccount` resolves to a success result for an account that did not exist before the call. A `createAccount` on an existing account fires nothing.
+- `CREATED` fires when `createAccount` resolves to a success result and a `hasAccount` read made just before it answered `false`. A `createAccount` on an existing account fires nothing. The read and the create are separate provider calls, so two concurrent `createAccount` calls for the same new UUID can each fire `CREATED`, and a `createAccount` that races a `deleteAccount` can recreate the account without one.
+- An account that a provider creates by itself, for example on a first deposit, fires no `CREATED` and no other account event.
 - `DELETED` fires when `deleteAccount` resolves to a success result.
 - `RENAMED` fires when `renameAccount` resolves to a success result.
 
@@ -44,11 +58,13 @@ The EssentialsX and PlayerPoints bridges answer `ProviderError` to `deleteAccoun
 ### Provider lifecycle events
 
 - `ProviderRegisterEvent` / `ProviderUnregisterEvent`: a provider was added or removed.
-- `ActiveProviderChangeEvent`: the active provider for a given service key changed (a higher-priority provider arrived, or an override was applied). Listen with the base type you care about to answer "is the active `Economy` still my backend?"
+- `ActiveProviderChangeEvent`: the active provider for a given service key changed to another provider (a provider that wins selection was registered, or the active one was unregistered and another took its place). Unregistering the last provider fires none. Listen with the base type you care about to answer "is the active `Economy` still my backend?"
+
+These three are synchronous events. Conduit publishes them on the global region scheduler, so on Paper their handlers run on the main thread on a later tick, not inside the `register` or `unregister` call.
 
 ### Why events are non-cancellable
 
-Firing a cancellable Bukkit event from an async `CompletableFuture` chain is not safe: handlers assume the main thread, and the only way to honor that from async is to serialize every economy operation through main, which destroys the async benefit. Post-commit events work correctly across async at zero serialization cost. For anything that needs to **prevent** an operation, use an interceptor.
+Conduit publishes an economy event only after the provider has finished the operation, so a handler has nothing left to stop. For anything that needs to **prevent** an operation, use an interceptor.
 
 ## Interceptors (pre-authorization, synchronous, vetoing)
 
@@ -57,14 +73,20 @@ Firing a cancellable Bukkit event from an async `CompletableFuture` chain is not
 ```java
 @FunctionalInterface
 public interface EconomyTransactionInterceptor {
-    boolean allow(/* operation context: actor, target, amount, type, currency */);
+    boolean intercept(InterceptContext context);   // true allows, false vetoes
+
+    record InterceptContext(UUID target, BigDecimal amount, TransactionType type,
+                            Currency currency, CallerToken caller) {}
 }
 ```
+
+Interceptors run for `deposit`, `withdraw`, `set`, `transfer`, the `MultiCurrencyEconomy` overloads, the three `*Idempotent` methods, `bankDeposit` and `bankWithdraw`. They do not run for account or bank lifecycle calls (`createAccount`, `createBank`, ...). A `transfer` runs the pass twice, once for the source (`TRANSFER_OUT`) and once for the recipient (`TRANSFER_IN`), and either one can veto it. `transferIdempotent` runs it once, for the source.
+
+Interceptors run in descending `ServicePriority` order, in registration order within one priority, and the first `false` stops the pass. An exception thrown by an interceptor is not caught: it reaches the caller of the economy method.
 
 Register and unregister via the registry:
 
 ```java
-CallerToken token = registry.registerCaller(this);
 registry.registerInterceptor(myInterceptor, this, ServicePriority.High);
 // ...
 registry.unregisterInterceptor(myInterceptor);
@@ -72,7 +94,7 @@ registry.unregisterInterceptor(myInterceptor);
 
 ### Threading contract
 
-An interceptor runs on the thread that initiated the economy call. On Folia that is the entity's region thread; on Paper it is typically the main thread. Implementations must be **thread-safe** and **must not block**. Do quick, in-memory policy checks here, not IO.
+An interceptor runs on the thread that called the economy method, before that method returns. On Paper that is the main thread for a call made from a command or a synchronous event handler, and an async thread for a call made from async code. On Folia it would be the caller's region thread, but Conduit has not been tested on Folia (see [Folia](/docs/installation#folia)). Implementations must be **thread-safe** and **must not block**. Do quick, in-memory policy checks here, not IO.
 
 ### What interceptors are for
 

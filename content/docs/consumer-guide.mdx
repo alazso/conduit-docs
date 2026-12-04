@@ -19,20 +19,6 @@ dependencies {
 }
 ```
 
-<Callout type="info" title="Want the latest beta?">
-Pre-release builds are published as snapshots in a separate repository. To use the bleeding-edge `CONDUIT_SNAPSHOT_VERSION` build, point at the snapshots repo instead:
-
-```kotlin
-repositories {
-    maven("https://repo.alaz.so/snapshots")
-}
-
-dependencies {
-    compileOnly("so.alaz.conduit:conduit-api:CONDUIT_SNAPSHOT_VERSION")
-}
-```
-</Callout>
-
 Declare Conduit as a dependency in your `paper-plugin.yml`:
 
 ```yaml
@@ -126,6 +112,8 @@ public final class Econ {
 
 Then call `Econ.deposit(uuid, amount, "reward").thenAccept(...)` everywhere.
 
+Conduit also ships an experimental one-line facade on the `Conduit` class: `Conduit.deposit`, `Conduit.withdraw` and `Conduit.transfer` (each with `UUID` or `OfflinePlayer` accounts and a `BigDecimal` or `long` amount), and `Conduit.balance`. They call the active economy and add no behavior of their own. With no provider registered, the three mutations return a completed future holding `EconomyResult.ProviderError`, and `balance` returns a future that fails with `ProviderNotFoundException`. The facade is `@ApiStatus.Experimental` and may change before 1.0.
+
 ## 4. The operations you have
 
 On the base `Economy`:
@@ -175,12 +163,12 @@ Conduit fires post-commit events. Listen to them like any Bukkit event:
 ```java
 @EventHandler
 public void onTxn(EconomyTransactionEvent event) {
-    Transaction t = event.transaction();
+    Transaction t = event.getTransaction();
     // analytics, logging, quest progress, achievements...
 }
 ```
 
-Events are **non-cancellable**: the money already moved. To **block** an operation before it happens, register an [interceptor](/docs/events-and-interceptors) instead.
+Economy events are **asynchronous**: the handler runs on an async thread, and events have no ordering guarantee. Schedule any Bukkit API call back onto the main thread. Events are **non-cancellable**: the money already moved. To **block** an operation before it happens, register an [interceptor](/docs/events-and-interceptors) instead.
 
 ## 7. Attribute your plugin (optional but recommended)
 
@@ -191,13 +179,13 @@ CallerToken token = Conduit.getRegistry().registerCaller(this); // once, in onEn
 CallerToken.runWith(token, () -> economy.deposit(uuid, amount, "shop sale"));
 ```
 
-Without this, your transactions are attributed to `CallerToken.ANONYMOUS`. See [Caller Identity](/docs/caller-identity) for the threading rules.
+Without this, your transactions are attributed to `CallerToken.ANONYMOUS`. The token is a label for attribution, not authentication. See [Caller Identity](/docs/caller-identity) for the threading rules.
 
 ## 8. Threading reminders
 
 - Continuations on the default `CompletableFuture` executor are fine; do not block them with `.join()` in production.
-- If you hop to your own executor with `thenApplyAsync(fn, myExecutor)`, the `CallerToken` does **not** propagate automatically. Rebind with `CallerToken.runWith(...)` or use `CallerToken.propagating(executor)`.
-- Bukkit API calls (sending messages, world edits) must happen on the main/region thread. Marshal back with your scheduler before touching the world from a future callback.
+- The `CallerToken` is bound only inside `runWith`/`callWith` on the calling thread. An economy call made later in a continuation, on your own executor or in a scheduler callback sees `ANONYMOUS`. Rebind with `CallerToken.runWith(...)` there, or wrap the executor with `CallerToken.propagating(executor)` while the token is bound.
+- Bukkit API calls (sending messages, world edits) must happen on the main/region thread. Marshal back with your scheduler before touching the world from a future callback or from an economy event handler.
 
 ## Where to next
 

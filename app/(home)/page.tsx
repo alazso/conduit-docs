@@ -4,7 +4,7 @@ import { LatestVersion } from '@/components/latest-version';
 const features = [
   {
     title: 'Async by default',
-    body: 'Every operation returns a CompletableFuture. There is no blocking facade, so a database call never freezes the main thread.',
+    body: 'Every storage operation returns a CompletableFuture. There is no blocking facade, so a provider can keep database calls off the main thread.',
   },
   {
     title: 'BigDecimal everywhere',
@@ -95,8 +95,8 @@ export default function HomePage() {
           </pre>
         </div>
         <p className="mt-3 text-center text-sm text-fd-muted-foreground">
-          Resolve the active economy, move money, and react to the typed result. Off the main
-          thread, with no load-order races.
+          Resolve the active economy, move money, and react to the typed result, with no
+          load-order races.
         </p>
       </section>
 

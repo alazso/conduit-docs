@@ -32,7 +32,7 @@ description: "Common problems and their fixes."
 
 ## `IllegalArgumentException` on deposit/withdraw/transfer
 
-**Cause:** you passed an invalid amount, or the same account as both `from` and `to` of a transfer. Amounts must be positive magnitudes; scale must not exceed the currency's decimal places.
+**Cause:** you passed an invalid amount, or the same account as both `from` and `to` of a transfer. Amounts must be positive magnitudes no larger than 10^15; scale must not exceed the currency's decimal places.
 
 **Fix:**
 - Do not pass negative or zero to `deposit`/`withdraw`/`transfer` (use the method name for direction).
@@ -54,9 +54,9 @@ description: "Common problems and their fixes."
 
 ## My transactions are attributed to "anonymous"
 
-**Cause:** no `CallerToken` bound, or you crossed an executor boundary that dropped it.
+**Cause:** no `CallerToken` was bound when the economy method was called. A token is bound only inside `runWith`/`callWith` on the calling thread, so a call made later in a future continuation, on your own executor or in a scheduler callback is anonymous.
 
-**Fix:** `registry.registerCaller(this)` once, wrap calls in `CallerToken.runWith(token, ...)`, and rebind (or use `CallerToken.propagating(executor)`) when continuing on your own executor. See [Caller Identity](/docs/caller-identity).
+**Fix:** `registry.registerCaller(this)` once, wrap calls in `CallerToken.runWith(token, ...)`, and rebind there (or wrap the executor with `CallerToken.propagating(executor)` while the token is bound). See [Caller Identity](/docs/caller-identity).
 
 ## `IllegalStateException` mentioning `MultiCurrencyEconomy` from the `TransactionBuilder`
 
@@ -66,9 +66,9 @@ description: "Common problems and their fixes."
 
 ## Bukkit calls from a future callback throw "not on main thread"
 
-**Cause:** future callbacks run off the main thread. Touching the world or sending messages there is illegal.
+**Cause:** a future callback runs on the thread that completes the future, which is an async thread with both first-party bridges, and economy event handlers always run off the main thread. `EconomyTransactionEvent` and `EconomyAccountEvent` are asynchronous events. Touching the world or sending messages there is illegal.
 
-**Fix:** marshal back to the main/region thread first (global scheduler on Paper, region/entity scheduler on Folia) before any Bukkit API call. See the recipe in [How-To](/docs/how-to).
+**Fix:** marshal back to the main thread first (the global or Bukkit scheduler on Paper) before any Bukkit API call. Folia would need the region or entity scheduler, but Conduit has not been tested on Folia. See the recipe in [How-To](/docs/how-to).
 
 ## Two providers, the wrong one is active
 

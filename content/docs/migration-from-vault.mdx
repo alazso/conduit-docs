@@ -103,7 +103,7 @@ economy.deposit(player.getUniqueId(), new BigDecimal("100.00"), "daily reward")
     });
 ```
 
-Note three improvements for free: it is off the main thread, it is `BigDecimal`, and the `"daily reward"` reason is now part of the transaction record and the event stream.
+Note three improvements for free: it returns a future, so the provider can do the work off the main thread (both first-party bridges do), it is `BigDecimal`, and the `"daily reward"` reason is now part of the transaction record and the event stream.
 
 ## Checking and withdrawing
 
@@ -154,7 +154,7 @@ economy.getBalance(uuid).thenAccept(balance ->
 ## Things that need rethinking, not translating
 
 - **Synchronous flow.** Any code that read a Vault balance and immediately branched on it must become a `thenAccept`/`thenCompose` chain. You cannot return a balance synchronously from Conduit.
-- **Main-thread Bukkit calls.** Inside a future callback you are off the main thread. Marshal back with your scheduler before sending messages or touching the world.
+- **Main-thread Bukkit calls.** Inside a future callback you are usually off the main thread (both first-party bridges complete their futures on an async thread), and inside an `EconomyTransactionEvent` or `EconomyAccountEvent` handler you always are. Marshal back with your scheduler before sending messages or touching the world.
 - **`double` arithmetic.** Replace with `BigDecimal`. Use `new BigDecimal("100.00")` (string constructor) or `BigDecimal.valueOf(long)`, never `new BigDecimal(double)`.
 - **Permissions / chat.** Vault also fronted permissions and chat. Conduit does **not**. Use LuckPerms and a chat plugin directly for those.
 

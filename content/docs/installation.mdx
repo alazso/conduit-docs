@@ -56,6 +56,7 @@ A bridge is its own plugin jar. It declares Conduit and the plugin it bridges as
 - **`max-money`.** A deposit, a `set` or a transfer credit that would take a balance above the EssentialsX `max-money` setting is refused, and the balance stays as it was.
 - **No negative balances.** A withdrawal or transfer larger than the balance is refused with insufficient funds, whatever `min-money` is set to.
 - **Transfers.** A transfer is a debit followed by a credit. If the credit fails the bridge writes the old balance back, so a transfer is compensated, not atomic.
+- **Changes made outside the bridge.** The bridge reads a balance, then writes the new balance as an absolute value, on an async thread. A change that EssentialsX itself or a Vault plugin makes to the same balance between that read and that write is overwritten, and a transfer that writes the old balance back also undoes such a change. Changes made through the bridge do not overwrite each other: it handles one change per account at a time.
 - **Accounts.** EssentialsX creates an account when a player first joins. The bridge cannot create, delete or rename an EssentialsX account. A balance read for an unknown account is zero.
 - **Pre-flight.** `canDeposit` answers `false` for an unknown account, for an amount that would take the balance above `max-money`, and when the balance would still be below zero after the deposit.
 - **`disable-eco`.** With `disable-eco: true` in the EssentialsX config the bridge logs an error and does not register. If the setting is turned on later by an EssentialsX reload, the bridge stays the active provider: a deposit or a `set` answers `ProviderError` and leaves the balance unchanged until the setting is turned off again.
@@ -91,7 +92,7 @@ If more than one economy provider is installed, Conduit selects the **highest-pr
 
 ## Updating
 
-Conduit can check GitHub Releases on startup and log an advisory if a newer version exists. This is controlled by `update-checker.enabled` in the config and performs a single cached async request, not a per-join HTTP call.
+Conduit can check GitHub Releases on startup and log an advisory if a newer version exists. This is controlled by `update-checker.enabled` in the config and performs a single async request at startup, not a per-join HTTP call.
 
 ## Next steps
 
