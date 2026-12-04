@@ -1,6 +1,6 @@
 ---
 title: "Commands"
-description: "The /conduit admin command surface."
+description: "The /conduit admin command surface and the PlaceholderAPI placeholders."
 ---
 
 Conduit ships one admin command, `/conduit`. Its economy subcommands operate against the **active** economy provider and its default currency.
@@ -12,7 +12,12 @@ Conduit ships one admin command, `/conduit`. Its economy subcommands operate aga
 /conduit info
 ```
 
-Both forms print the Conduit version, the number of registered economy providers, and `Active economy: <name>` (or `Active economy: none` when no provider is registered).
+Both forms print these lines:
+
+- `Conduit <version>`
+- `Economy providers registered: <n>`
+- `Active economy: <name>`, or `Active economy: none` when no provider is registered
+- `Provider override '<name>' matches no registered provider`, only while `economy.provider-override` in `config.yml` names no registered provider (see [Configuration](/docs/configuration))
 
 ## Economy inspection
 
@@ -25,7 +30,7 @@ Both forms print the Conduit version, the number of registered economy providers
 
 - **info**: prints the active provider's name, its default currency symbol and decimal places, and the [capabilities](/docs/capabilities) it advertises. `/conduit economy` with no subcommand does the same.
 - **providers**: lists every registered economy provider and marks the active one with `*`.
-- **balance**: reads the balance in the default currency and prints it in that currency's format.
+- **balance**: reads the balance in the default currency and replies `<player>: <amount>`, with the amount in that currency's format. When the read fails it replies `Failed to read balance: <message>`.
 
 ## Economy administration
 
@@ -36,14 +41,27 @@ Both forms print the Conduit version, the number of registered economy providers
 /conduit economy pay <from> <to> <amount>
 ```
 
-- **give / take / set**: adjust a balance. `give` deposits, `take` withdraws, `set` overwrites. `give` and `take` record the reason `Admin give by <sender>` or `Admin take by <sender>` on the transaction.
-- **pay**: transfer `<amount>` from one account to another with the provider's `transfer`, with the reason `Admin pay by <sender>`. `<from>` and `<to>` are player names or UUIDs. When both resolve to the same account the command replies `Cannot pay an account to itself.` and transfers nothing.
+- **give / take / set**: adjust a balance. `give` deposits, `take` withdraws, `set` overwrites.
+- **pay**: transfer `<amount>` from one account to another with the provider's `transfer`. `<from>` and `<to>` are player names or UUIDs. When both resolve to the same account the command replies `Cannot pay an account to itself.` and transfers nothing.
+
+`give`, `take`, `set` and `pay` run through the same pipeline as a call from a plugin: Conduit checks the amount, runs the interceptors that plugins registered, and publishes the transaction events. Each records the reason `conduit command`, and the player who runs the command as the actor. A command run from the console records no actor.
+
+<Callout title="Changed in 0.4.0">
+Before 0.4.0 the reason was `Admin give by <sender>`, `Admin take by <sender>` or `Admin pay by <sender>`.
+</Callout>
 
 A player argument is a UUID, the exact name of an online player, or the name of an offline player the server has cached. Anything else replies `Unknown player: <name>`.
 
-All amounts are parsed as `BigDecimal`. `give`, `take` and `pay` need an amount above zero, `set` accepts zero. An amount with more decimal places than the default currency allows is rejected with `Invalid amount: ...` and nothing changes.
+All amounts are parsed as `BigDecimal`. `give`, `take` and `pay` need an amount above zero, `set` accepts zero. The maximum is 1000000000000000. An amount may have no more decimal places than the default currency allows, and trailing zeros do not count: `1.000` is accepted for a two-decimal currency, `1.005` is not. A value that is not a number replies `Invalid amount: <token>`. An amount that fails a check replies `Invalid amount: <reason>`, for example `Invalid amount: Amount scale 3 exceeds currency precision 2`, and nothing changes.
 
-The command replies `OK: <operation>` when the provider reports success, and `Failed (<result type>): <operation>` otherwise, for example `Failed (InsufficientFunds): take Steve`. With no provider registered, every economy subcommand except `providers` replies `No active economy provider.`
+When the operation completes, the command replies with the operation, which is the subcommand and its player arguments (for example `give Steve` or `pay Steve -> Alex`):
+
+- `OK: <operation>` when the provider reports success.
+- For an `Indeterminate` or `Unsupported` answer, the result's description followed by the operation, for example `Indeterminate (outcome unknown): <message>: give Steve`. After an `Indeterminate` answer the change may or may not have happened: check the balance with `/conduit economy balance` before you run the command again.
+- `Failed (<result type>): <operation>` for any other answer, for example `Failed (InsufficientFunds): take Steve`.
+- `Operation failed: <message>` when the operation fails with an exception.
+
+With no provider registered, every economy subcommand except `providers` replies `No active economy provider.`, and `providers` replies `No economy providers registered.` While Conduit is not initialised, every subcommand replies `Conduit is not ready (reloading or disabled).`
 
 ## Permissions
 
@@ -51,5 +69,19 @@ Every `/conduit` subcommand requires the single permission `conduit.admin`. Gran
 
 ## Safety notes
 
-- `set` overwrites the balance. Prefer `give` and `take`, which carry a reason on the transaction.
+- `set` overwrites the balance; prefer `give` and `take` for adjustments.
+- An interceptor, for example a guard plugin, can veto a command, and the reply is then `Failed (Rejected): ...`.
 - There is no reload subcommand. Restart the server after editing `plugins/Conduit/config.yml`.
+
+## PlaceholderAPI
+
+When PlaceholderAPI is installed, Conduit registers a PlaceholderAPI expansion with these placeholders:
+
+| Placeholder | Shows |
+|---|---|
+| `%conduit_balance%` | The player's balance in the default currency, as a plain amount. |
+| `%conduit_balance_formatted%` | The player's balance, formatted in the default currency. |
+| `%conduit_currency_symbol%` | The symbol of the default currency, or an empty string with no provider. |
+| `%conduit_provider%` | The id of the active provider, for example `EssentialsX`, or `none` with no provider. |
+
+Balances are read asynchronously, so the balance placeholders show the last balance read. Conduit keeps one cached balance per player, for up to 1000 players, and starts a new read when the cached one is older than 5 seconds; the cached balance is shown until the new read completes. Only a balance read from the current provider is shown: after the active provider changes, the next read comes from the new one. Until a balance has been read, with no provider, after Conduit shuts down, and without a player, `%conduit_balance%` and `%conduit_balance_formatted%` show `...`. The expansion is unregistered when Conduit disables.
