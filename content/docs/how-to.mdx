@@ -75,10 +75,12 @@ Listen to the post-commit event:
 ```java
 @EventHandler
 public void onTxn(EconomyTransactionEvent event) {
-    Transaction t = event.transaction();
+    Transaction t = event.getTransaction();
     // analytics, quests, Discord feed
 }
 ```
+
+The handler runs on an async thread, so schedule any Bukkit API call back onto the main thread. Idempotent operations publish no event; see [Events & Interceptors](/docs/events-and-interceptors#economytransactionevent) for which operations do.
 
 ## How do I block a transaction before it happens?
 
@@ -97,7 +99,7 @@ CallerToken token = Conduit.getRegistry().registerCaller(this);   // once
 CallerToken.runWith(token, () -> economy.deposit(uuid, amount, "sale"));
 ```
 
-See [Caller Identity](/docs/caller-identity) for executor-boundary rules.
+The token is attribution, not authentication. See [Caller Identity](/docs/caller-identity) for when it is bound and when to rebind it.
 
 ## How do I work with banks?
 
@@ -192,7 +194,7 @@ economy.deposit(uuid, amount, "reward").thenAccept(result -> {
 });
 ```
 
-On Folia, use the appropriate region/entity scheduler instead of the global scheduler.
+On Folia you would use the region or entity scheduler instead, but Conduit has not been tested on Folia (see [Folia](/docs/installation#folia)).
 
 ## How do I handle "no economy installed" cleanly?
 

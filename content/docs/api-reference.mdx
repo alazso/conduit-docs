@@ -15,6 +15,9 @@ A condensed map of `conduit-api`. This is a quick reference, not a substitute fo
 | `getEconomy()` | `Economy` | throws `ProviderNotFoundException` if none |
 | `findEconomy()` | `Optional<Economy>` | empty if none |
 | `whenProviderAvailable(Class<T>, Consumer<T>)` | `void` | order-insensitive |
+| `deposit` / `withdraw` (account, amount, reason) | `CompletableFuture<EconomyResult>` | `@ApiStatus.Experimental`; account is `UUID` or `OfflinePlayer`, amount is `BigDecimal` or `long`; completed `ProviderError` if no provider |
+| `transfer` (from, to, amount, reason) | `CompletableFuture<EconomyResult>` | `@ApiStatus.Experimental`; same overloads and no-provider result as `deposit` |
+| `balance(UUID)` / `balance(OfflinePlayer)` | `CompletableFuture<Balance>` | `@ApiStatus.Experimental`; fails with `ProviderNotFoundException` if no provider |
 
 `init(...)` / `shutdown()` are `@ApiStatus.Internal` (called by `conduit-core`).
 
@@ -161,7 +164,21 @@ Plugin plugin(); String pluginName(); UUID tokenId();
 
 ## Events (`event.*`)
 
-`EconomyTransactionEvent`, `EconomyAccountEvent`, `ProviderRegisterEvent`, `ProviderUnregisterEvent`, `ActiveProviderChangeEvent`, and the functional `EconomyTransactionInterceptor`. See [Events & Interceptors](/docs/events-and-interceptors).
+```java
+class EconomyTransactionEvent   // async; getTransaction(), getCaller()
+class EconomyAccountEvent       // async; getUuid(), getType()
+class ProviderRegisterEvent<T>  // getService(), getProvider(), getPriority(), getRegistrant()
+class ProviderUnregisterEvent<T>   // getService(), getProvider()
+class ActiveProviderChangeEvent<T> // getService(), getPreviousProvider(), getNewProvider()
+
+@FunctionalInterface interface EconomyTransactionInterceptor {
+    boolean intercept(InterceptContext context);
+    record InterceptContext(UUID target, BigDecimal amount, TransactionType type,
+            Currency currency, CallerToken caller)
+}
+```
+
+See [Events & Interceptors](/docs/events-and-interceptors).
 
 ## Exceptions (`exception.*`)
 

@@ -40,11 +40,11 @@ Anonymous usage metrics and error reports, sent to [FastStats](https://faststats
 Verbose FastStats logging. Leave it `false` in production.
 
 ### `economy.provider-override`
-The name of the economy provider to force active, regardless of registration priority. The name matches `Economy.getName()` as reported by the provider.
+The name of the economy provider to force active, regardless of registration priority. It is compared with `Economy.getName()` as reported by the provider, ignoring case.
 
 - Leave empty (`""`) for automatic selection (highest `ServicePriority`, then earliest registration).
 - Set to a provider name (for example `"EssentialsX"`) to pin it.
-- If the named provider is not registered, Conduit falls back to automatic selection and logs a warning.
+- While no provider with that name is registered, Conduit uses automatic selection. It does not warn about an unknown name: at startup it logs `Economy provider override active: '<name>'.` whether or not that provider exists. Check the result with `/conduit economy providers`, which marks the active provider with `*`.
 
 This is the operator-facing equivalent of the registry's override mechanism. It is the right tool when two providers are installed and you want a specific one to win.
 

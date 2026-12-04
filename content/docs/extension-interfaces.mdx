@@ -70,7 +70,7 @@ CompletableFuture<EconomyResult> transfer(UUID from, UUID to, BigDecimal amount,
 
 **Default-currency equivalence (normative):** the inherited no-currency operations (`deposit(uuid, amount)`, etc.) must behave exactly like the currency-bearing overload called with `defaultCurrency()`.
 
-**Unsupported currency (normative):** if an account does not support the requested currency, the operation resolves to `EconomyResult.CurrencyNotSupported`. For `transfer`, this applies symmetrically: if either side lacks the currency, the future resolves to `CurrencyNotSupported` and the source is not debited (transfers are atomic).
+**Unsupported currency (normative):** if an account does not support the requested currency, the operation resolves to `EconomyResult.CurrencyNotSupported`. For `transfer`, this applies symmetrically: if either side lacks the currency, the future resolves to `CurrencyNotSupported` and the source is not debited.
 
 **Self-transfer:** `from` and `to` must be different accounts. Through Conduit, `transfer(from, to, amount, currency)` with `from` equal to `to` throws `IllegalArgumentException` synchronously and no balance changes.
 

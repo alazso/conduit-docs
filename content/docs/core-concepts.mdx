@@ -43,6 +43,7 @@ No `double` appears anywhere in the public API: not in interfaces, records, resu
 - `set(uuid, amount)` accepts `amount >= 0` (zero is a legitimate balance).
 - `transfer` needs two different accounts. A transfer from an account to itself throws `IllegalArgumentException` synchronously and never changes a balance.
 - An amount whose scale exceeds the currency's `decimalPlaces()` throws `IllegalArgumentException`. The currency, not the provider, defines allowed precision.
+- An amount above 10^15 (`1000000000000000`) throws `IllegalArgumentException`, for `set` too.
 
 ## UUID-first
 
@@ -69,7 +70,7 @@ You pattern-match them, and the compiler makes sure you consider every case.
 
 ## The registry
 
-The `ProviderRegistry` is the heart of `conduit-core`. It wraps Bukkit's `ServicesManager` but adds typed capability queries, nullable-vs-required lookup, order-insensitive consumption, hot-swap, and provider-change events. Resolution walks the type hierarchy: a query for `Economy.class` resolves a provider registered under any subtype (for example `TransactionalEconomy`). See the [Provider Guide](/docs/provider-guide) for the registration contract.
+The `ProviderRegistry` is the heart of `conduit-core`. It is Conduit's own registry and does not use Bukkit's `ServicesManager`. It offers typed lookup, optional-vs-required lookup, order-insensitive consumption, hot-swap, and provider-change events. Resolution walks the type hierarchy: a query for `Economy.class` resolves a provider registered under any subtype (for example `TransactionalEconomy`). See the [Provider Guide](/docs/provider-guide) for the registration contract.
 
 ## Dispatch decoration
 
@@ -77,11 +78,11 @@ Every `Economy` the registry hands out is already **wrapped** with a dispatch la
 
 ## Caller identity
 
-Operations carry a `CallerToken` so events and audits can attribute "which plugin moved this money." A token is bound with `CallerToken.runWith(...)` and propagates through Conduit's async dispatch via `ScopedValue`. Unbound calls are attributed to `CallerToken.ANONYMOUS`. See [Caller Identity](/docs/caller-identity).
+Operations carry a `CallerToken` so events and audits can attribute "which plugin moved this money." A token is bound with `CallerToken.runWith(...)` (a Java 25 `ScopedValue`). The dispatch layer reads it when the economy method is called and passes it to interceptors and to the transaction event. Unbound calls are attributed to `CallerToken.ANONYMOUS`. The token is cooperative attribution, not authentication: a plugin can bind another plugin's name. See [Caller Identity](/docs/caller-identity).
 
 ## Events vs interceptors
 
-- **Events** (`EconomyTransactionEvent`, `EconomyAccountEvent`, ...) are **post-commit and non-cancellable**. By the time you see one, the money already moved. Safe across async.
+- **Events** (`EconomyTransactionEvent`, `EconomyAccountEvent`, ...) are **post-commit and non-cancellable**. By the time you see one, the money already moved. The two economy events are asynchronous: handlers run on an async thread, with no ordering guarantee.
 - **Interceptors** (`EconomyTransactionInterceptor`) are **pre-authorization**, synchronous, and can veto an operation before it runs.
 
 Detail: [Events & Interceptors](/docs/events-and-interceptors).
