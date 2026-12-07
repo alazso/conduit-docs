@@ -15,7 +15,8 @@ description: "Common problems and their fixes."
 
 **Checks:**
 - Java 25? Conduit requires it. Older Java will not load it.
-- Paper on Minecraft 26.1+? Older server software or game versions are unsupported. Folia is not tested, and the EssentialsX bridge declares `folia-supported: false`. See [Installation](/docs/installation#folia).
+- Paper on Minecraft 26.1+? Older server software or game versions are unsupported.
+- Folia? It refuses EssentialsX, Vault and the EssentialsX bridge at load, for the bridge with `Could not load plugin 'ConduitEssentialsX v0.4.0' as it is not marked as supporting Folia!`. Conduit and the PlayerPoints bridge run on Folia. See [Folia](/docs/installation#folia).
 - Look for the actual stack trace in the server log; an `UnsupportedClassVersionError` means wrong Java.
 
 ## A bridge disables itself after an update
@@ -128,7 +129,7 @@ description: "Common problems and their fixes."
 
 **Cause:** a future callback runs on the thread that completes the future, and the provider chooses that thread. With the PlayerPoints bridge it is an async thread. With the EssentialsX bridge a balance change completes on the main thread, and a read on an async thread. Economy event handlers always run off the main thread: `EconomyTransactionEvent` and `EconomyAccountEvent` are asynchronous events. Touching the world or sending messages there is illegal.
 
-**Fix:** marshal back to the main thread first (the global or Bukkit scheduler on Paper) before any Bukkit API call. Folia would need the region or entity scheduler, but Conduit has not been tested on Folia. See the recipe in [How-To](/docs/how-to).
+**Fix:** marshal back to the main thread first (the global or Bukkit scheduler on Paper) before any Bukkit API call. On Folia, use the region or entity scheduler. See the recipe in [How-To](/docs/how-to).
 
 ## Two providers, the wrong one is active
 

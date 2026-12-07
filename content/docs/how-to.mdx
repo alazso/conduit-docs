@@ -68,11 +68,13 @@ String text = economy.format(amount);   // uses the active currency's rules
 
 ```java
 Conduit.whenProviderAvailable(Economy.class, economy -> {
-    // runs immediately if present, otherwise when one registers
+    // runs immediately if present, otherwise once one becomes available
 });
 ```
 
 It runs once. A handle stored from it is never replaced and is retired when its provider leaves.
+
+With a provider present the consumer runs on your thread before `whenProviderAvailable` returns, and an exception it throws reaches your code. A consumer that waits runs later, inside the registry change that makes a provider available, and Conduit logs its exception as a warning. See [One-time actions](/docs/consumer-guide#one-time-actions).
 
 ## How do I keep a stored economy current?
 
@@ -286,7 +288,7 @@ economy.deposit(uuid, amount, "reward").thenAccept(result -> {
 
 The callback runs on a thread the provider chooses: the main thread for an EssentialsX bridge balance change, an async thread for PlayerPoints. Scheduling as shown is correct in both cases.
 
-On Folia you would use the region or entity scheduler instead, but Conduit has not been tested on Folia (see [Folia](/docs/installation#folia)).
+On Folia, use the region or entity scheduler instead (see [Folia](/docs/installation#folia)).
 
 ## How do I handle "no economy installed" cleanly?
 

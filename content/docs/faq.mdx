@@ -15,7 +15,7 @@ No. Conduit is economy-only by design. Use LuckPerms for permissions and a chat 
 Money is where Vault's failures hurt most (float corruption, no events, no transactional semantics, no Folia story) and where a correct abstraction has the highest leverage. Permissions are already solved by LuckPerms; chat formatting does not benefit from a single abstraction.
 
 **What server software and Java version do I need?**
-Paper on Minecraft 26.1+, running Java 25. Conduit declares `folia-supported: true` but has not been run on a Folia server. See [Installation](/docs/installation#folia).
+Paper on Minecraft 26.1+, running Java 25. Conduit 0.4.0 was tested on Paper 26.3 build 262, Folia 26.3 build 28 and Paper 26.1.2 build 66, on Java 25.0.2. On Folia the PlayerPoints bridge runs; EssentialsX and the EssentialsX bridge do not load, because neither is marked as supporting Folia. See [Tested servers](/docs/installation#tested-servers).
 
 **What license is Conduit under?**
 MIT.

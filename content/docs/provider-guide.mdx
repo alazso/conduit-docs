@@ -281,17 +281,19 @@ Unregister on disable:
 ```java
 @Override
 public void onDisable() {
-    if (economy != null) {
+    if (economy != null && Conduit.isInitialized()) {
         Conduit.getRegistry().unregister(economy);
     }
 }
 ```
 
+`Conduit.isInitialized()` is `false` once Conduit has disabled, and `Conduit.getRegistry()` then throws `IllegalStateException`. The check skips `unregister` when Conduit was disabled before your plugin.
+
 ## 5. Threading and async
 
 - Conduit calls `execute` synchronously on the submitting thread, after the interceptors. Return a future and do IO elsewhere, unless the host needs its own thread: the EssentialsX bridge applies changes on the server main thread.
 - Be safe for concurrent callers. The conformance suite calls `withdraw` and `transfer` from 8 threads at once and fails if the account is overdrawn or money is created or lost.
-- Bukkit-side work belongs on the main thread (on Folia, the owning region thread; Conduit has not been tested on Folia). Pure storage logic can run on your own executor.
+- Bukkit-side work belongs on the main thread (on Folia, the owning region thread). Pure storage logic can run on your own executor.
 - Read the caller from `request.caller()`. Never base a decision on it: it is cooperative attribution, not authentication.
 - A `TransactionalEconomy` implements `execute` and `findOperation`, stores each committed keyed result durably in the same transaction that changes the balance, and keeps it across a restart. The transactional suite also requires the operation id you assign to a request without one to be recorded like a supplied one: `findOperation` finds it, and a keyed resubmission under it with the same parameters is a replay. See the idempotency contract in [Extension Interfaces](/docs/extension-interfaces). `so.alaz.conduit.testing.IdempotencyStore` in `conduit-test-fixtures` is a test helper only, and `so.alaz.conduit.api.economy.support.IdempotencyStore` is deprecated for removal.
 
@@ -341,6 +343,6 @@ The transactional suite also needs `paper-api` on the test runtime classpath. Gr
 - [ ] Does **not** re-validate amounts, fire events, or base decisions on caller tokens
 - [ ] Refuses a transfer from an account to itself without changing a balance
 - [ ] Is safe for concurrent callers
-- [ ] Registers with `register(economy, this, priority)` last in `onEnable` and unregisters with `unregister(economy)` first in `onDisable`
+- [ ] Registers with `register(economy, this, priority)` last in `onEnable` and unregisters with `unregister(economy)` first in `onDisable`, only while `Conduit.isInitialized()`
 - [ ] As a `TransactionalEconomy`, stores keyed results durably, records the operation ids it assigns, and implements `findOperation`
 - [ ] Passes the conformance suites that apply
