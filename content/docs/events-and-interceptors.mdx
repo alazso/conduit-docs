@@ -121,7 +121,7 @@ A veto therefore never reports "no effect" for money that was committed. See [Ex
 
 ### Threading contract
 
-An interceptor runs on the thread that called the economy method, before that method returns. On Paper that is the main thread for a call made from a command or a synchronous event handler, and an async thread for a call made from async code. On Folia it would be the caller's region thread, but Conduit has not been tested on Folia (see [Folia](/docs/installation#folia)). Implementations must be **thread-safe** and **must not block**. Do quick, in-memory policy checks here, not IO. After the interceptors allow it, the provider's `execute` (or its `bankDeposit` or `bankWithdraw`) is called on the same thread.
+An interceptor runs on the thread that called the economy method, before that method returns. On Paper that is the main thread for a call made from a command or a synchronous event handler, and an async thread for a call made from async code. On Folia it is the caller's thread as well, for example the region thread that runs the command (see [Folia](/docs/installation#folia)). Implementations must be **thread-safe** and **must not block**. Do quick, in-memory policy checks here, not IO. After the interceptors allow it, the provider's `execute` (or its `bankDeposit` or `bankWithdraw`) is called on the same thread.
 
 ### What interceptors are for
 

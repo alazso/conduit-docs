@@ -286,7 +286,7 @@ economy.deposit(uuid, amount, "reward").thenAccept(result -> {
 
 The callback runs on a thread the provider chooses: the main thread for an EssentialsX bridge balance change, an async thread for PlayerPoints. Scheduling as shown is correct in both cases.
 
-On Folia you would use the region or entity scheduler instead, but Conduit has not been tested on Folia (see [Folia](/docs/installation#folia)).
+On Folia, use the region or entity scheduler instead (see [Folia](/docs/installation#folia)).
 
 ## How do I handle "no economy installed" cleanly?
 

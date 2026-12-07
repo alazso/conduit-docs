@@ -10,11 +10,25 @@ This page is for server owners installing Conduit. If you are a developer, see t
 | Requirement | Detail |
 |---|---|
 | Server software | Paper. Conduit and the bridges ship a `paper-plugin.yml` and no `plugin.yml`. |
-| Folia | Not tested. See [Folia](#folia). |
+| Folia | Conduit and the PlayerPoints bridge run on Folia 26.3 build 28. The EssentialsX bridge does not load on Folia. See [Folia](#folia). |
 | Minecraft version | 26.1 or newer (the "year.drop.hotfix" versioning era). |
 | Java | Java 25 (required by Paper 26.1+). |
 
 Conduit will not load on older Java or older server software, because it uses Java 25 language features (records, sealed types, scoped values) and the Paper bootstrapper/loader lifecycle.
+
+## Tested servers
+
+Conduit 0.4.0 and its bridges were run on these server builds on 2026-12-06, on Java 25.0.2 (Oracle HotSpot) on Windows 11:
+
+| Server build | Conduit 0.4.0 | ConduitEssentialsX 0.4.0 with EssentialsX 2.22.0 | ConduitPlayerPoints 0.4.0 with PlayerPoints 3.3.5 |
+|---|---|---|---|
+| Paper 26.3 build 262 | Tested | Tested | Tested |
+| Folia 26.3 build 28 | Tested | Does not load: Folia refuses EssentialsX, Vault and the bridge as not marked as supporting Folia | Tested |
+| Paper 26.1.2 build 66 | Tested | Tested | Not tested |
+
+On each tested build Conduit enabled, and each tested bridge registered its provider and answered deposits, withdrawals, transfers, `set` and balance reads made through Conduit. Through both bridges an interceptor veto answered `Rejected(interceptor_veto)`, a keyed request answered `Unsupported("idempotency")`, and after the bridge was disabled at runtime its old handle answered `Rejected(provider_retired)`. Insufficient funds, the PlayerPoints `pay` compensation and anything that needs a player online were not part of these runs.
+
+On Paper 26.3 build 262, EssentialsX 2.22.0 logs `You are running an unsupported server version!` at every start, then enables and serves the bridge. It logs no such line on Paper 26.1.2 build 66.
 
 ## What Conduit does on its own
 
@@ -88,13 +102,13 @@ Both bridges refuse a transfer from an account to itself. Neither bridge declare
 
 ## Folia
 
-No part of Conduit has been run on a Folia server. The `folia-supported` flag in each `paper-plugin.yml` states what the descriptor declares, not a tested result.
+Conduit 0.4.0 runs on Folia 26.3 build 28 with the PlayerPoints bridge and PlayerPoints 3.3.5 (see [Tested servers](#tested-servers)). Folia loads only plugins whose descriptor declares `folia-supported: true`. It refuses the others at load, so EssentialsX 2.22.0, Vault 1.7.3 and the EssentialsX bridge do not load on Folia; for the bridge the log shows `Could not load plugin 'ConduitEssentialsX v0.4.0' as it is not marked as supporting Folia!`.
 
 | Jar | `folia-supported` |
 |---|---|
 | `conduit-CONDUIT_VERSION.jar` | `true` |
-| `conduit-bridge-essentialsx-CONDUIT_VERSION.jar` | `false`. EssentialsX 2.21.2 does not declare Folia support, and the bridge requires it. |
-| `conduit-bridge-playerpoints-CONDUIT_VERSION.jar` | `true`. PlayerPoints 3.3.3 declares Folia support. |
+| `conduit-bridge-essentialsx-CONDUIT_VERSION.jar` | `false`. EssentialsX 2.21.2 does not declare Folia support, and the bridge requires it. Folia 26.3 build 28 also refuses EssentialsX 2.22.0. |
+| `conduit-bridge-playerpoints-CONDUIT_VERSION.jar` | `true`. PlayerPoints 3.3.3 declares Folia support, and PlayerPoints 3.3.5 loads on Folia 26.3 build 28. |
 
 ## Load order
 
