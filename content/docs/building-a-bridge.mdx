@@ -145,7 +145,7 @@ public final class FooBridgePlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (bridge != null) {
+        if (bridge != null && Conduit.isInitialized()) {
             Conduit.getRegistry().unregister(bridge);
         }
     }
@@ -153,6 +153,8 @@ public final class FooBridgePlugin extends JavaPlugin {
 ```
 
 `Conduit.runtimeApiVersion()` does not exist on Conduit 0.3.x, so the guard disables the bridge there before it touches a 1.1 type. The [Provider Guide](/docs/provider-guide#requiredapiversion) describes the full packaging and enable rule.
+
+`Conduit.isInitialized()` is `false` once Conduit has disabled, and `Conduit.getRegistry()` then throws `IllegalStateException`. The check in `onDisable` skips `unregister` when Conduit was disabled before your bridge, so the bridge's disable does not fail.
 
 After `unregister` returns, Conduit retires the provider's handle: a consumer that still holds it gets `Rejected(provider_retired)` for a mutation and a failed future for a read, and a call already handed to your bridge completes with your bridge's answer. When a plugin is disabled without unregistering, Conduit removes its providers itself. `register` throws `IllegalStateException` for a plugin that is not enabled, so a bridge registers from `onEnable` only.
 

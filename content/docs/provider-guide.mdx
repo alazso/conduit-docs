@@ -281,11 +281,13 @@ Unregister on disable:
 ```java
 @Override
 public void onDisable() {
-    if (economy != null) {
+    if (economy != null && Conduit.isInitialized()) {
         Conduit.getRegistry().unregister(economy);
     }
 }
 ```
+
+`Conduit.isInitialized()` is `false` once Conduit has disabled, and `Conduit.getRegistry()` then throws `IllegalStateException`. The check skips `unregister` when Conduit was disabled before your plugin.
 
 ## 5. Threading and async
 
@@ -341,6 +343,6 @@ The transactional suite also needs `paper-api` on the test runtime classpath. Gr
 - [ ] Does **not** re-validate amounts, fire events, or base decisions on caller tokens
 - [ ] Refuses a transfer from an account to itself without changing a balance
 - [ ] Is safe for concurrent callers
-- [ ] Registers with `register(economy, this, priority)` last in `onEnable` and unregisters with `unregister(economy)` first in `onDisable`
+- [ ] Registers with `register(economy, this, priority)` last in `onEnable` and unregisters with `unregister(economy)` first in `onDisable`, only while `Conduit.isInitialized()`
 - [ ] As a `TransactionalEconomy`, stores keyed results durably, records the operation ids it assigns, and implements `findOperation`
 - [ ] Passes the conformance suites that apply
