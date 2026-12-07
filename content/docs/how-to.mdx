@@ -68,11 +68,13 @@ String text = economy.format(amount);   // uses the active currency's rules
 
 ```java
 Conduit.whenProviderAvailable(Economy.class, economy -> {
-    // runs immediately if present, otherwise when one registers
+    // runs immediately if present, otherwise once one becomes available
 });
 ```
 
 It runs once. A handle stored from it is never replaced and is retired when its provider leaves.
+
+With a provider present the consumer runs on your thread before `whenProviderAvailable` returns, and an exception it throws reaches your code. A consumer that waits runs later, inside the registry change that makes a provider available, and Conduit logs its exception as a warning. See [One-time actions](/docs/consumer-guide#one-time-actions).
 
 ## How do I keep a stored economy current?
 

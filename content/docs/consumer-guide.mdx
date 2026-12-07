@@ -107,6 +107,13 @@ Conduit.whenProviderAvailable(Economy.class, economy -> {
 
 It runs once. A handle stored from it is never replaced, and after its provider leaves it answers `Rejected(provider_retired)` for good. Use it for one-time setup, and `subscribeProvider` for a handle you keep.
 
+How the consumer runs depends on whether a provider is present when you call `whenProviderAvailable`:
+
+- **A provider is present.** The consumer runs at once, on your thread, before `whenProviderAvailable` returns. Conduit does not catch an exception it throws: the exception reaches your code. Called from `onEnable`, an uncaught one makes Paper disable your plugin.
+- **No provider yet.** Conduit keeps the consumer and runs it once a registry change makes a provider available: a `register`, an `unregister`, a plugin disable or a change of the provider override. It runs on the thread of that change, before the call that made the change returns. Conduit catches an exception it throws and logs a warning, `A whenProviderAvailable consumer for <service class> threw`, with no plugin name, because the consumer has no owner. The change and the consumers after it still complete.
+
+To make both cases behave the same, catch what the consumer can throw inside the consumer.
+
 <Callout title="Changed in 0.4.0">
 In 0.3.x an economy stored from `whenProviderAvailable` kept calling its provider after the provider left. In 0.4.0 it is retired with its provider. Keep a stored economy with `subscribeProvider`.
 </Callout>
