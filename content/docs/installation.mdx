@@ -26,7 +26,7 @@ Conduit 0.4.0 and its bridges were run on these server builds on 2026-12-06, on 
 | Folia 26.3 build 28 | Tested | Does not load: Folia refuses EssentialsX, Vault and the bridge as not marked as supporting Folia | Tested |
 | Paper 26.1.2 build 66 | Tested | Tested | Not tested |
 
-On each tested build Conduit enabled, and each tested bridge registered its provider and answered deposits, withdrawals, transfers, `set` and balance reads made through Conduit. Through both bridges an interceptor veto answered `Rejected(interceptor_veto)`, a keyed request answered `Unsupported("idempotency")`, and after the bridge was disabled at runtime its old handle answered `Rejected(provider_retired)`. Insufficient funds, the PlayerPoints `pay` compensation and anything that needs a player online were not part of these runs.
+On each tested build Conduit enabled, and each tested bridge registered its provider and answered deposits, withdrawals, transfers, `set` and balance reads made through Conduit. Through both bridges an interceptor veto answered `Rejected(interceptor_veto)` and a keyed request answered `Unsupported("idempotency")`. Both bridges were disabled at runtime on Paper 26.3 build 262, and the PlayerPoints bridge also on Folia 26.3 build 28. Each time, the old handle of the disabled bridge answered `Rejected(provider_retired)`. Insufficient funds, the PlayerPoints `pay` compensation and anything that needs a player online were not part of these runs.
 
 On Paper 26.3 build 262, EssentialsX 2.22.0 logs `You are running an unsupported server version!` at every start, then enables and serves the bridge. It logs no such line on Paper 26.1.2 build 66.
 
